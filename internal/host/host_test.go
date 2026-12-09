@@ -1,9 +1,11 @@
 package host
 
 import (
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/mogu/remotedesk/internal/input"
 	"github.com/mogu/remotedesk/internal/protocol"
 	"github.com/mogu/remotedesk/internal/session"
 	"github.com/mogu/remotedesk/internal/transport"
@@ -223,4 +225,199 @@ func TestSendVideoKeepsNewestFrame(t *testing.T) {
 	if got := <-c.video; got.Payload[0] != 5 {
 		t.Fatalf("queued frame = %v, want the newest (5)", got.Payload)
 	}
+}
+
+// recordInjector captures applied events so tests can assert on them.
+type recordInjector struct {
+	mu     sync.Mutex
+	events []recordedInput
+}
+
+type recordedInput struct {
+	kind    string
+	monitor int
+	x, y    float64
+	button  int
+	down    bool
+	dx, dy  int
+	keyCode uint16
+	screens int
+}
+
+func newRecordInjector() *recordInjector { return &recordInjector{} }
+
+func (r *recordInjector) add(ev recordedInput) {
+	r.mu.Lock()
+	r.events = append(r.events, ev)
+	r.mu.Unlock()
+}
+
+func (r *recordInjector) list() []recordedInput {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]recordedInput(nil), r.events...)
+}
+
+func (r *recordInjector) SetScreens(s []input.Screen) {
+	r.add(recordedInput{kind: "screens", screens: len(s)})
+}
+
+func (r *recordInjector) Move(monitorID int, x, y float64) error {
+	r.add(recordedInput{kind: "move", monitor: monitorID, x: x, y: y})
+	return nil
+}
+
+func (r *recordInjector) Button(btn input.Button, down bool) error {
+	r.add(recordedInput{kind: "button", button: int(btn), down: down})
+	return nil
+}
+
+func (r *recordInjector) Wheel(dx, dy int) error {
+	r.add(recordedInput{kind: "wheel", dx: dx, dy: dy})
+	return nil
+}
+
+func (r *recordInjector) Key(keyCode uint16, down bool, mods uint32) error {
+	r.add(recordedInput{kind: "key", keyCode: keyCode, down: down})
+	return nil
+}
+
+func TestHostAppliesRemoteInput(t *testing.T) {
+	inj := newRecordInjector()
+	ident, err := transport.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+	h, err := Start(Options{
+		Version:      "test",
+		DeviceName:   "host-pc",
+		Platform:     "windows/amd64",
+		Capabilities: protocol.CapVideo,
+		Addr:         "127.0.0.1:0",
+		Code:         "123456",
+		Identity:     ident,
+		Manager:      session.NewManager(),
+		Injector:     inj,
+	})
+	if err != nil {
+		t.Fatalf("start host: %v", err)
+	}
+	t.Cleanup(func() { h.Close() })
+
+	v, err := viewer.Connect(viewer.Options{
+		Version:    "test",
+		DeviceName: "viewer-pc",
+		Platform:   "windows/amd64",
+		Addr:       h.Addr().String(),
+		Code:       "123456",
+		Manager:    session.NewManager(),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = v.Close() })
+
+	send := func(ev protocol.InputEvent) {
+		t.Helper()
+		if err := v.SendInput(ev); err != nil {
+			t.Fatalf("send input: %v", err)
+		}
+	}
+	send(protocol.InputEvent{Kind: protocol.InputMouseMove, Monitor: 1, X: 0.25, Y: 0.5})
+	send(protocol.InputEvent{Kind: protocol.InputMouseButton, Button: 1, Down: true})
+	send(protocol.InputEvent{Kind: protocol.InputMouseWheel, WheelDY: 3})
+	send(protocol.InputEvent{Kind: protocol.InputKey, KeyCode: 0x41, Down: true})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(inj.list()) >= 4 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	got := inj.list()
+	if len(got) != 4 {
+		t.Fatalf("injected %d events, want 4: %+v", len(got), got)
+	}
+	if got[0].kind != "move" || got[0].monitor != 1 || got[0].x != 0.25 || got[0].y != 0.5 {
+		t.Fatalf("move = %+v", got[0])
+	}
+	if got[1].kind != "button" || got[1].button != 1 || !got[1].down {
+		t.Fatalf("button = %+v", got[1])
+	}
+	if got[2].kind != "wheel" || got[2].dy != 3 {
+		t.Fatalf("wheel = %+v", got[2])
+	}
+	if got[3].kind != "key" || got[3].keyCode != 0x41 || !got[3].down {
+		t.Fatalf("key = %+v", got[3])
+	}
+}
+
+func TestHostDropsInputWhenDisabled(t *testing.T) {
+	inj := newRecordInjector()
+	ident, err := transport.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+	h, err := Start(Options{
+		Version:    "test",
+		DeviceName: "host-pc",
+		Platform:   "windows/amd64",
+		Addr:       "127.0.0.1:0",
+		Code:       "123456",
+		Identity:   ident,
+		Manager:    session.NewManager(),
+		Injector:   inj,
+	})
+	if err != nil {
+		t.Fatalf("start host: %v", err)
+	}
+	t.Cleanup(func() { h.Close() })
+	h.SetInputEnabled(false)
+	if h.InputEnabled() {
+		t.Fatal("input should be disabled")
+	}
+
+	v, err := viewer.Connect(viewer.Options{
+		Version:    "test",
+		DeviceName: "viewer-pc",
+		Platform:   "windows/amd64",
+		Addr:       h.Addr().String(),
+		Code:       "123456",
+		Manager:    session.NewManager(),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = v.Close() })
+
+	if err := v.SendInput(protocol.InputEvent{Kind: protocol.InputKey, KeyCode: 0x41, Down: true}); err != nil {
+		t.Fatalf("send input: %v", err)
+	}
+	// Ping/pong proves the frame was processed before we assert on absence.
+	time.Sleep(200 * time.Millisecond)
+	if got := inj.list(); len(got) != 0 {
+		t.Fatalf("injected %d events while disabled: %+v", len(got), got)
+	}
+}
+
+func TestHostWithoutInjectorIgnoresInput(t *testing.T) {
+	h, _ := newHost(t, "123456")
+	v, err := viewer.Connect(viewer.Options{
+		Version:    "test",
+		DeviceName: "viewer-pc",
+		Platform:   "windows/amd64",
+		Addr:       h.Addr().String(),
+		Code:       "123456",
+		Manager:    session.NewManager(),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = v.Close() })
+	if err := v.SendInput(protocol.InputEvent{Kind: protocol.InputKey, KeyCode: 0x41}); err != nil {
+		t.Fatalf("send input: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
 }

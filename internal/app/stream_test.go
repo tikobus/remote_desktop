@@ -4,10 +4,12 @@ import (
 	"image"
 	"image/color"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/mogu/remotedesk/internal/capture"
+	"github.com/mogu/remotedesk/internal/input"
 	"github.com/mogu/remotedesk/internal/preview"
 	"github.com/mogu/remotedesk/internal/protocol"
 )
@@ -191,4 +193,101 @@ func TestViewerClearsWhenHostStops(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("viewer still reports a connection after the host stopped")
+}
+
+// fakeInjector records what the host applied.
+type fakeInjector struct {
+	mu   sync.Mutex
+	got  []string
+	sets [][]input.Screen
+}
+
+func (f *fakeInjector) SetScreens(s []input.Screen) {
+	f.mu.Lock()
+	f.sets = append(f.sets, s)
+	f.mu.Unlock()
+}
+
+func (f *fakeInjector) Move(int, float64, float64) error { f.record("move"); return nil }
+func (f *fakeInjector) Button(input.Button, bool) error  { f.record("button"); return nil }
+func (f *fakeInjector) Wheel(int, int) error             { f.record("wheel"); return nil }
+func (f *fakeInjector) Key(uint16, bool, uint32) error   { f.record("key"); return nil }
+
+func (f *fakeInjector) record(kind string) {
+	f.mu.Lock()
+	f.got = append(f.got, kind)
+	f.mu.Unlock()
+}
+
+func (f *fakeInjector) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.got)
+}
+
+func (f *fakeInjector) screensSet() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sets)
+}
+
+// TestRemoteInputRoundTrip covers the whole control path: the viewer forwards a
+// key press, the host applies it through its injector, and the monitor geometry
+// that maps normalized coordinates is pushed before the first click.
+func TestRemoteInputRoundTrip(t *testing.T) {
+	hostSvc := newTestService(t)
+	viewerSvc := newTestService(t)
+
+	inj := &fakeInjector{}
+	hostSvc.newInjector = func() (input.Injector, error) { return inj, nil }
+
+	code, err := hostSvc.StartHost(0)
+	if err != nil {
+		t.Fatalf("start host: %v", err)
+	}
+	if inj.screensSet() == 0 {
+		t.Fatal("host did not push monitor geometry to the injector")
+	}
+	if !hostSvc.Status().InputAvailable || !hostSvc.Status().InputEnabled {
+		t.Fatalf("status = %+v", hostSvc.Status())
+	}
+
+	if err := viewerSvc.Connect(hostSvc.host.Addr().String(), code); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	if err := viewerSvc.SendInput(protocol.InputEvent{Kind: protocol.InputKey, KeyCode: 0x41, Down: true}); err != nil {
+		t.Fatalf("send input: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && inj.count() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if inj.count() != 1 {
+		t.Fatalf("injected %d events, want 1", inj.count())
+	}
+
+	// Disabling control stops injection without dropping the session.
+	if err := hostSvc.SetInputEnabled(false); err != nil {
+		t.Fatalf("disable input: %v", err)
+	}
+	if hostSvc.Status().InputEnabled {
+		t.Fatal("status still reports input enabled")
+	}
+	_ = viewerSvc.SendInput(protocol.InputEvent{Kind: protocol.InputKey, KeyCode: 0x42, Down: true})
+	time.Sleep(150 * time.Millisecond)
+	if inj.count() != 1 {
+		t.Fatalf("injected %d events while disabled", inj.count())
+	}
+	if !viewerSvc.Status().ViewerConnected {
+		t.Fatal("disabling input must not drop the session")
+	}
+}
+
+// TestSendInputWithoutViewer guards the UI calling SendInput on a dead session.
+func TestSendInputWithoutViewer(t *testing.T) {
+	svc := newTestService(t)
+	if err := svc.SendInput(protocol.InputEvent{Kind: protocol.InputKey, KeyCode: 1}); err == nil {
+		t.Fatal("expected an error when not connected")
+	}
 }

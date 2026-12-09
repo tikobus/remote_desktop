@@ -147,8 +147,26 @@ func (v *Viewer) PeerName() string { return v.peerName }
 // Latency is the most recent round-trip time.
 func (v *Viewer) Latency() time.Duration { return time.Duration(v.latencyNS.Load()) }
 
-// Conn exposes the framed connection so M3/M4 can add video and input streams.
+// Conn exposes the framed connection for auxiliary streams.
 func (v *Viewer) Conn() *transport.Conn { return v.conn }
+
+// ErrNotConnected is returned when input is sent on a closed session.
+var ErrNotConnected = errors.New("viewer: not connected")
+
+// inputWriteTimeout bounds a single input write so a stalled host cannot freeze
+// the UI that forwarded the keystroke.
+const inputWriteTimeout = 2 * time.Second
+
+// SendInput forwards one input event to the host. It is called from the UI
+// thread, so it returns quickly and never blocks on a dead peer.
+func (v *Viewer) SendInput(ev protocol.InputEvent) error {
+	select {
+	case <-v.done:
+		return ErrNotConnected
+	default:
+	}
+	return v.conn.WriteJSONWithin(protocol.MsgInputEvent, ev, inputWriteTimeout)
+}
 
 // Close ends the session.
 func (v *Viewer) Close() error {

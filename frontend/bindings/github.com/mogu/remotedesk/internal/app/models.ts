@@ -82,6 +82,16 @@ export interface Status {
     "pairingCode": string;
 
     /**
+     * InputEnabled reports whether this machine currently applies remote input.
+     */
+    "inputEnabled": boolean;
+
+    /**
+     * InputAvailable is false when the platform has no injector (non-Windows).
+     */
+    "inputAvailable": boolean;
+
+    /**
      * TLS identity used to pin this device.
      */
     "localFingerprint": string;

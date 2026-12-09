@@ -11,8 +11,10 @@ import (
 	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/mogu/remotedesk/internal/input"
 	"github.com/mogu/remotedesk/internal/protocol"
 	"github.com/mogu/remotedesk/internal/session"
 	"github.com/mogu/remotedesk/internal/transport"
@@ -36,6 +38,8 @@ type Options struct {
 	Manager  *session.Manager
 	// Approve, when set, is consulted after the code matched.
 	Approve func(session.HandshakeResult) bool
+	// Injector applies remote input events locally. Nil disables remote control.
+	Injector input.Injector
 	// OnSessionChange reports how many viewers are connected after every
 	// connect/disconnect. The service uses it to start streaming on demand.
 	OnSessionChange func(active int)
@@ -50,6 +54,10 @@ type Host struct {
 	done    chan struct{}
 	closed  bool
 	wg      sync.WaitGroup
+
+	// inputEnabled is read on every input event, so it is atomic rather than
+	// guarded by mu; the UI toggles it without interrupting the session.
+	inputEnabled atomic.Bool
 }
 
 // Start binds the listener and begins accepting viewers.
@@ -67,6 +75,7 @@ func Start(opts Options) (*Host, error) {
 		clients: make(map[string]*client),
 		done:    make(chan struct{}),
 	}
+	h.inputEnabled.Store(true)
 	h.wg.Add(1)
 	go h.acceptLoop()
 	return h, nil
@@ -108,6 +117,12 @@ func (h *Host) Close() error {
 	h.wg.Wait()
 	return err
 }
+
+// SetInputEnabled turns remote control on or off. Video keeps flowing either way.
+func (h *Host) SetInputEnabled(on bool) { h.inputEnabled.Store(on) }
+
+// InputEnabled reports whether remote input is currently applied.
+func (h *Host) InputEnabled() bool { return h.inputEnabled.Load() }
 
 // ActiveSessions reports how many viewers are connected.
 func (h *Host) ActiveSessions() int {
@@ -226,7 +241,6 @@ func (h *Host) serve(c *transport.Conn) {
 		cl.writeLoop()
 	}()
 
-	// TODO(M4): dispatch MsgInputEvent here.
 	h.readLoop(c)
 
 	h.mu.Lock()
@@ -237,6 +251,34 @@ func (h *Host) serve(c *transport.Conn) {
 	h.opts.Manager.Remove(id)
 	h.notifySessionChange(active)
 	log.Printf("host: session %s closed", id)
+}
+
+// handleInput applies one remote input event. Malformed events and injection
+// failures are logged and dropped: an event that cannot be applied (UIPI, a
+// disconnected window station) must never tear down the session.
+func (h *Host) handleInput(payload []byte) {
+	if h.opts.Injector == nil || !h.inputEnabled.Load() {
+		return
+	}
+	var ev protocol.InputEvent
+	if err := protocol.DecodeJSON(payload, &ev); err != nil {
+		log.Printf("host: bad input event: %v", err)
+		return
+	}
+	var err error
+	switch ev.Kind {
+	case protocol.InputMouseMove:
+		err = h.opts.Injector.Move(ev.Monitor, ev.X, ev.Y)
+	case protocol.InputMouseButton:
+		err = h.opts.Injector.Button(input.Button(ev.Button), ev.Down)
+	case protocol.InputMouseWheel:
+		err = h.opts.Injector.Wheel(ev.WheelDX, ev.WheelDY)
+	case protocol.InputKey:
+		err = h.opts.Injector.Key(ev.KeyCode, ev.Down, ev.Mods)
+	}
+	if err != nil {
+		log.Printf("host: inject input: %v", err)
+	}
 }
 
 func (h *Host) notifySessionChange(active int) {
@@ -263,12 +305,14 @@ func (h *Host) readLoop(c *transport.Conn) {
 			}
 		case protocol.MsgPong, protocol.MsgCapabilities:
 			// Nothing to do yet.
+		case protocol.MsgInputEvent:
+			h.handleInput(f.Payload)
 		case protocol.MsgVideoFrame:
 			// The host never receives video.
 		case protocol.MsgDisconnect:
 			return
 		default:
-			// Video/input/clipboard land here until M3/M4.
+			// Clipboard and file transfer land here in later milestones.
 		}
 	}
 }

@@ -95,7 +95,9 @@ type InputEvent struct {
 	WheelDY int       `json:"wheelDy,omitempty"`
 	KeyCode uint16    `json:"keyCode,omitempty"`
 	Mods    uint32    `json:"mods,omitempty"`
-	Seq     uint64    `json:"seq,omitempty"`
+	// Monitor identifies which display the normalized coordinates refer to.
+	Monitor int    `json:"monitor,omitempty"`
+	Seq     uint64 `json:"seq,omitempty"`
 }
 
 // EncodeVideoFrame builds a MsgVideoFrame payload: the header length, the JSON

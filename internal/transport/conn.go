@@ -22,18 +22,37 @@ func newConn(nc net.Conn) *Conn { return &Conn{nc: nc} }
 
 // WriteFrame sends a single frame. It is safe for concurrent use.
 func (c *Conn) WriteFrame(f protocol.Frame) error {
+	return c.WriteFrameWithin(f, 0)
+}
+
+// WriteFrameWithin sends a frame with a write deadline, so a peer that stops
+// reading cannot pin the writing goroutine. A zero timeout means no deadline.
+// The deadline is applied under the write lock: setting it from outside would
+// race with a concurrent writer.
+func (c *Conn) WriteFrameWithin(f protocol.Frame, timeout time.Duration) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	if timeout > 0 {
+		if err := c.nc.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+		defer func() { _ = c.nc.SetWriteDeadline(time.Time{}) }()
+	}
 	return protocol.WriteFrame(c.nc, f)
 }
 
 // WriteJSON marshals v and sends it as a frame of the given type.
 func (c *Conn) WriteJSON(t protocol.MessageType, v any) error {
+	return c.WriteJSONWithin(t, v, 0)
+}
+
+// WriteJSONWithin is WriteJSON with a write deadline.
+func (c *Conn) WriteJSONWithin(t protocol.MessageType, v any, timeout time.Duration) error {
 	payload, err := protocol.EncodeJSON(v)
 	if err != nil {
 		return err
 	}
-	return c.WriteFrame(protocol.Frame{Type: t, Payload: payload})
+	return c.WriteFrameWithin(protocol.Frame{Type: t, Payload: payload}, timeout)
 }
 
 // ReadFrame blocks until the next frame arrives.
@@ -50,10 +69,6 @@ func (c *Conn) ReadJSON(t protocol.MessageType, v any) error {
 	}
 	return protocol.DecodeJSON(f.Payload, v)
 }
-
-// SetWriteDeadline bounds the next write; a zero time clears it. Video frames
-// skip viewers that cannot keep up instead of blocking the capture loop.
-func (c *Conn) SetWriteDeadline(t time.Time) error { return c.nc.SetWriteDeadline(t) }
 
 // SetReadDeadline bounds the next read; a zero time clears it.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.nc.SetReadDeadline(t) }

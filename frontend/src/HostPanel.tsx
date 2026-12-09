@@ -50,6 +50,15 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
     }
   }, [onChange])
 
+  const toggleInput = useCallback(async () => {
+    try {
+      await Service.SetInputEnabled(!(status?.inputEnabled ?? true))
+      onChange()
+    } catch (e) {
+      setError(String(e))
+    }
+  }, [status?.inputEnabled, onChange])
+
   const copyFingerprint = useCallback(() => {
     const fp = status?.localFingerprint
     if (!fp) return
@@ -109,11 +118,36 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
             <span style={s.val}>{sessions.length}</span>
           </div>
           <div style={s.row}>
+            <span style={s.key}>远程操作</span>
+            <span style={s.val}>
+              {status?.inputAvailable === false ? (
+                <Pill tone="off">本平台不支持</Pill>
+              ) : status?.inputEnabled ? (
+                <Pill tone="on">允许控制</Pill>
+              ) : (
+                <Pill tone="warn">仅观看</Pill>
+              )}
+            </span>
+          </div>
+          <div style={s.row}>
             <span style={s.key}>控制端填写</span>
             <span style={s.val}>
               {lanIPs.length > 0 ? `${lanIPs[0]}:${port}` : '—'}
             </span>
           </div>
+        </div>
+
+        <div style={s.controls}>
+          <button
+            style={status?.inputEnabled ? s.btnOff : s.btn}
+            onClick={() => void toggleInput()}
+            disabled={status?.inputAvailable === false}
+          >
+            {status?.inputEnabled ? '暂停远程操作' : '允许远程操作'}
+          </button>
+        </div>
+        <div style={s.hint}>
+          关掉后画面照常传输，但本机不再接受对端的键鼠事件。适合"给对方看，不让他动"的场景。
         </div>
 
         {running && status?.pairingCode && (

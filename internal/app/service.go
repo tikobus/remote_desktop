@@ -18,6 +18,7 @@ import (
 	"github.com/mogu/remotedesk/internal/config"
 	"github.com/mogu/remotedesk/internal/encode"
 	"github.com/mogu/remotedesk/internal/host"
+	"github.com/mogu/remotedesk/internal/input"
 	"github.com/mogu/remotedesk/internal/preview"
 	"github.com/mogu/remotedesk/internal/protocol"
 	"github.com/mogu/remotedesk/internal/session"
@@ -45,6 +46,10 @@ type Status struct {
 	HostRunning bool   `json:"hostRunning"`
 	HostAddr    string `json:"hostAddr"`
 	PairingCode string `json:"pairingCode"`
+	// InputEnabled reports whether this machine currently applies remote input.
+	InputEnabled bool `json:"inputEnabled"`
+	// InputAvailable is false when the platform has no injector (non-Windows).
+	InputAvailable bool `json:"inputAvailable"`
 
 	// TLS identity used to pin this device.
 	LocalFingerprint string `json:"localFingerprint"`
@@ -153,6 +158,15 @@ type Service struct {
 
 	hostMu sync.Mutex
 	host   *host.Host
+	// inputOn mirrors host.SetInputEnabled so Status can report it without
+	// taking the host lock on every poll.
+	inputOn atomic.Bool
+
+	injOnce sync.Once
+	inj     input.Injector
+	injErr  error
+	// newInjector is a test seam; nil means input.New.
+	newInjector func() (input.Injector, error)
 
 	vwMu   sync.Mutex
 	viewer *viewer.Viewer
@@ -179,6 +193,9 @@ func NewService(hub *preview.Hub) *Service {
 		hub:       hub,
 		remoteHub: preview.NewHub(),
 	}
+	// Remote control is on by default: a host that had to opt in for every
+	// session would be useless as an unattended machine. The UI can turn it off.
+	s.inputOn.Store(true)
 	s.media, s.mediaErr = preview.NewServer(hub)
 	s.remoteMedia, _ = preview.NewServer(s.remoteHub)
 	return s
@@ -246,8 +263,10 @@ func (s *Service) Status() Status {
 	if h := s.host; h != nil {
 		st.HostRunning = true
 		st.HostAddr = h.Addr().String()
+		st.InputEnabled = h.InputEnabled()
 	}
 	s.hostMu.Unlock()
+	st.InputAvailable = s.injector() != nil
 	if ident, err := s.identity(); err == nil {
 		st.LocalFingerprint = ident.Fingerprint
 	}
@@ -348,6 +367,71 @@ func (s *Service) onRemoteFrame(hdr protocol.VideoFrameHeader, jpeg []byte) {
 	s.remoteMu.Unlock()
 }
 
+// injector lazily creates the platform injector. On platforms without one the
+// returned value is nil and injErr explains why.
+func (s *Service) injector() input.Injector {
+	s.injOnce.Do(func() {
+		if s.newInjector != nil {
+			s.inj, s.injErr = s.newInjector()
+			return
+		}
+		s.inj, s.injErr = input.New()
+	})
+	return s.inj
+}
+
+// syncScreens pushes the current monitor geometry to the injector so normalized
+// coordinates land on the right display. Cheap and idempotent; called whenever
+// the capture pipeline starts, since that is when the monitor list is refreshed.
+func (s *Service) syncScreens() {
+	in := s.injector()
+	if in == nil {
+		return
+	}
+	aware, ok := in.(input.ScreenAware)
+	if !ok {
+		return
+	}
+	c := s.capturerInstance()
+	if c == nil {
+		return
+	}
+	monitors, err := c.Monitors()
+	if err != nil {
+		return
+	}
+	screens := make([]input.Screen, 0, len(monitors))
+	for _, m := range monitors {
+		screens = append(screens, input.Screen{ID: m.ID, X: m.X, Y: m.Y, Width: m.Width, Height: m.Height})
+	}
+	aware.SetScreens(screens)
+}
+
+// SendInput forwards one input event to the connected host. The UI calls this
+// for every mouse/key event, so it stays non-blocking.
+func (s *Service) SendInput(ev protocol.InputEvent) error {
+	s.vwMu.Lock()
+	v := s.viewer
+	s.vwMu.Unlock()
+	if v == nil {
+		return errors.New("app: not connected")
+	}
+	return v.SendInput(ev)
+}
+
+// SetInputEnabled lets the user cut remote control while keeping the video
+// stream alive ("看可以，别动我的鼠标").
+func (s *Service) SetInputEnabled(on bool) error {
+	s.inputOn.Store(on)
+	s.hostMu.Lock()
+	h := s.host
+	s.hostMu.Unlock()
+	if h != nil {
+		h.SetInputEnabled(on)
+	}
+	return nil
+}
+
 // identity lazily loads (or creates) the persistent TLS identity.
 func (s *Service) identity() (*transport.Identity, error) {
 	s.identOnce.Do(func() {
@@ -401,12 +485,17 @@ func (s *Service) StartHost(port int) (string, error) {
 		Code:            code,
 		Identity:        ident,
 		Manager:         s.mgr,
+		Injector:        s.injector(),
 		OnSessionChange: s.onHostSessions,
 	})
 	if err != nil {
 		return "", err
 	}
+	h.SetInputEnabled(s.inputOn.Load())
 	s.host = h
+	// The monitor list feeds coordinate mapping; refresh it before the first
+	// remote click can arrive.
+	s.syncScreens()
 	log.Printf("host: listening on %s (fingerprint %s)", h.Addr(), transport.FormatFingerprint(ident.Fingerprint))
 	return code, nil
 }
@@ -575,6 +664,8 @@ func (s *Service) StartPreview(opts PreviewOptions) error {
 		return s.captureError()
 	}
 	opts = opts.normalized()
+	// Monitors may have changed since StartHost; refresh the injector mapping.
+	s.syncScreens()
 
 	s.stopPreview()
 

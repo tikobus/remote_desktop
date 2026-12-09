@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Service } from '../bindings/github.com/mogu/remotedesk/internal/app'
 import type { RemoteStats, Status } from '../bindings/github.com/mogu/remotedesk/internal/app'
+import { useRemoteInput } from './input'
 import { Pill, s } from './ui'
 
 const emptyStats: RemoteStats = {
@@ -29,6 +30,7 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
   const [notice, setNotice] = useState('')
   const [stats, setStats] = useState<RemoteStats>(emptyStats)
   const [streamKey, setStreamKey] = useState(0)
+  const [focused, setFocused] = useState(false)
 
   const connected = status?.viewerConnected ?? false
   const remoteUrl = status?.remotePreviewUrl ?? ''
@@ -97,6 +99,8 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
 
   const since = stats.lastFrameMs > 0 ? Date.now() - stats.lastFrameMs : -1
   const stalled = connected && (!stats.frames || since > 3000)
+  const live = connected && stats.frames > 0
+  const remoteInput = useRemoteInput(stats.monitorId, live)
 
   return (
     <div style={s.grid}>
@@ -138,11 +142,33 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
 
         <div style={{ marginTop: 14 }}>
           {connected && remoteUrl && stats.frames > 0 ? (
-            <img
-              style={s.screen}
-              src={`${remoteUrl}?k=${streamKey}`}
-              alt="remote screen"
-            />
+            <div
+              {...remoteInput}
+              onFocus={() => setFocused(true)}
+              onBlur={() => {
+                setFocused(false)
+                remoteInput.onBlur()
+              }}
+              style={{
+                ...s.screen,
+                maxHeight: 'none',
+                padding: 0,
+                overflow: 'hidden',
+                cursor: 'crosshair',
+                outline: focused ? '2px solid #4a7cff' : '2px solid transparent',
+                outlineOffset: 2,
+                touchAction: 'none',
+              }}
+            >
+              {/* pointerEvents none: every event must hit the wrapper, which owns
+                  the coordinate mapping and the input forwarding. */}
+              <img
+                style={{ width: '100%', display: 'block', pointerEvents: 'none', userSelect: 'none' }}
+                src={`${remoteUrl}?k=${streamKey}`}
+                alt="remote screen"
+                draggable={false}
+              />
+            </div>
           ) : (
             <div style={s.placeholder}>
               {connected
@@ -153,6 +179,14 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
             </div>
           )}
         </div>
+
+        {live && (
+          <div style={{ ...s.hint, marginTop: 8 }}>
+            {focused
+              ? '已接管键鼠：点击画面即可操作对端。按 Ctrl+Alt+Del 无法发送（Windows 保留给本地）。'
+              : '点一下画面即可接管键鼠。'}
+          </div>
+        )}
 
         <div style={{ display: 'flex', gap: 18, marginTop: 12, fontSize: 12, color: '#9aa6c0' }}>
           <span>
@@ -202,7 +236,8 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
         </div>
 
         <div style={s.hint}>
-          画面只读：键鼠注入（M4）尚未接入，当前无法操作对方桌面。
+          键鼠控制：点击画面获取焦点后即可操作对端；被控端可以随时在「被控端」页关掉「允许控制」。
+          画面外的系统组合键（Win 键、Ctrl+Alt+Del）由本地系统截获，不会被转发。
         </div>
       </div>
     </div>

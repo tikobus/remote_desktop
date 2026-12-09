@@ -16,6 +16,9 @@ import * as capture$0 from "../capture/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as protocol$0 from "../protocol/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -103,10 +106,26 @@ export function RemoteStats(): $CancellablePromise<$models.RemoteStats> {
 }
 
 /**
+ * SendInput forwards one input event to the connected host. The UI calls this
+ * for every mouse/key event, so it stays non-blocking.
+ */
+export function SendInput(ev: protocol$0.InputEvent): $CancellablePromise<void> {
+    return $Call.ByID(4285146961, ev);
+}
+
+/**
  * SetConfig validates and stores a new configuration.
  */
 export function SetConfig(c: config$0.Config): $CancellablePromise<void> {
     return $Call.ByID(1081063493, c);
+}
+
+/**
+ * SetInputEnabled lets the user cut remote control while keeping the video
+ * stream alive ("看可以，别动我的鼠标").
+ */
+export function SetInputEnabled(on: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2461869310, on);
 }
 
 /**

@@ -84,14 +84,11 @@ func (c *client) writeLoop() {
 		case <-c.done:
 			return
 		case f := <-c.video:
-			_ = c.conn.SetWriteDeadline(time.Now().Add(videoWriteTimeout))
-			if err := c.conn.WriteFrame(f); err != nil {
+			if err := c.conn.WriteFrameWithin(f, videoWriteTimeout); err != nil {
 				// The read loop notices the broken socket and cleans up.
-				_ = c.conn.SetWriteDeadline(time.Time{})
 				c.close()
 				return
 			}
-			_ = c.conn.SetWriteDeadline(time.Time{})
 		}
 	}
 }

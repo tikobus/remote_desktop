@@ -26,6 +26,22 @@ const (
 	ModMeta
 )
 
+// Screen is a monitor in virtual-desktop pixel coordinates.
+type Screen struct {
+	ID     int
+	X      int
+	Y      int
+	Width  int
+	Height int
+}
+
+// ScreenAware is implemented by injectors that must map normalized coordinates
+// onto the virtual desktop. Without geometry they can only approximate by using
+// the primary display.
+type ScreenAware interface {
+	SetScreens(screens []Screen)
+}
+
 // Injector applies remote input events to the local machine.
 type Injector interface {
 	// Move moves the cursor to normalized (x,y) on monitorID.

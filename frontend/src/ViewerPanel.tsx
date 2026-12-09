@@ -1,27 +1,71 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Service } from '../bindings/github.com/mogu/remotedesk/internal/app'
-import type { Status } from '../bindings/github.com/mogu/remotedesk/internal/app'
+import type { RemoteStats, Status } from '../bindings/github.com/mogu/remotedesk/internal/app'
 import { Pill, s } from './ui'
 
-// ViewerPanel is the "控制端" role: it dials another RemoteDesk host.
-// M2 delivers the authenticated channel; M3 will render frames here and M4 will
-// forward mouse/keyboard events.
+const emptyStats: RemoteStats = {
+  connected: false,
+  width: 0,
+  height: 0,
+  fps: 0,
+  frames: 0,
+  lastBytes: 0,
+  totalBytes: 0,
+  lastFrameMs: 0,
+  lastError: '',
+  monitorId: 0,
+  decodeTarget: '',
+}
+
+// ViewerPanel is the控制端 role: it dials another RemoteDesk host, then renders
+// the inbound MJPEG stream in an <img>. The stream comes from this machine's own
+// loopback media server (the hub is fed by frames off the TLS socket), which is
+// the same rendering path the local preview uses.
 export default function ViewerPanel({ status, onChange }: { status: Status | null; onChange: () => void }) {
   const [addr, setAddr] = useState('')
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [stats, setStats] = useState<RemoteStats>(emptyStats)
+  const [streamKey, setStreamKey] = useState(0)
 
-  // Prefill the port from config so users only type the host part.
+  const connected = status?.viewerConnected ?? false
+  const remoteUrl = status?.remotePreviewUrl ?? ''
+  const sessions = (status?.sessions ?? []).filter((x) => x.role === 1)
+
+  // Default the address to something plausible so the field is not empty.
   useEffect(() => {
     if (addr === '' && status?.config?.port) {
       setAddr(`192.168.1.10:${status.config.port}`)
     }
   }, [addr, status?.config?.port])
 
-  const connected = status?.viewerConnected ?? false
-  const sessions = (status?.sessions ?? []).filter((x) => x.role === 1)
+  // Restart the <img> subscription whenever the connection is re-established.
+  useEffect(() => {
+    if (connected) setStreamKey((k) => k + 1)
+  }, [connected])
+
+  useEffect(() => {
+    if (!connected) {
+      setStats(emptyStats)
+      return
+    }
+    let alive = true
+    const tick = () => {
+      Service.RemoteStats()
+        .then((v) => {
+          if (alive) setStats(v ?? emptyStats)
+        })
+        .catch(() => {})
+    }
+    tick()
+    const timer = window.setInterval(tick, 700)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [connected])
 
   const connect = useCallback(async () => {
     setBusy(true)
@@ -51,24 +95,22 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
     }
   }, [onChange])
 
+  const since = stats.lastFrameMs > 0 ? Date.now() - stats.lastFrameMs : -1
+  const stalled = connected && (!stats.frames || since > 3000)
+
   return (
     <div style={s.grid}>
       <div style={s.card}>
-        <h2 style={{ margin: '0 0 6px', fontSize: 16 }}>控制端</h2>
-        <p style={{ ...s.hint, marginTop: 0 }}>
-          输入被控端的 IP（默认端口会自动补上）和对方显示的 6 位配对码。
-        </p>
-
         <div style={s.controls}>
           <input
-            style={{ ...s.input, flex: 1, minWidth: 180 }}
+            style={{ ...s.input, flex: 1, minWidth: 150 }}
             placeholder="192.168.1.10:5900"
             value={addr}
             onChange={(e) => setAddr(e.target.value)}
             disabled={connected}
           />
           <input
-            style={{ ...s.input, width: 130 }}
+            style={{ ...s.input, width: 110 }}
             placeholder="配对码"
             value={code}
             onChange={(e) => setCode(e.target.value)}
@@ -86,7 +128,7 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
               onClick={() => void connect()}
               disabled={busy || !addr.trim()}
             >
-              连接
+              {busy ? '连接中…' : '连接'}
             </button>
           )}
         </div>
@@ -94,44 +136,73 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
         {error && <div style={s.err}>{error}</div>}
         {notice && !error && <div style={s.ok}>{notice}</div>}
 
-        <div style={{ marginTop: 18 }}>
-          <div style={s.row}>
-            <span style={s.key}>连接状态</span>
-            <span style={s.val}>
-              <Pill tone={connected ? 'on' : 'off'}>{connected ? '已连接' : '未连接'}</Pill>
-            </span>
-          </div>
-          <div style={s.row}>
-            <span style={s.key}>对端名称</span>
-            <span style={s.val}>{status?.viewerPeer || '—'}</span>
-          </div>
-          <div style={s.row}>
-            <span style={s.key}>往返延迟</span>
-            <span style={s.val}>
-              {connected ? (status?.viewerLatencyMs ?? 0) + ' ms' : '—'}
-            </span>
-          </div>
-          <div style={s.row}>
-            <span style={s.key}>对端指纹</span>
-            <span style={{ ...s.mono, textAlign: 'right' }}>{sessions[0]?.fingerprint || '—'}</span>
-          </div>
+        <div style={{ marginTop: 14 }}>
+          {connected && remoteUrl && stats.frames > 0 ? (
+            <img
+              style={s.screen}
+              src={`${remoteUrl}?k=${streamKey}`}
+              alt="remote screen"
+            />
+          ) : (
+            <div style={s.placeholder}>
+              {connected
+                ? stalled
+                  ? '已连接，但还没有收到画面。被控端可能没有可采集的显示器。'
+                  : '等待第一帧…'
+                : '未连接。输入被控端的地址与配对码后点「连接」。'}
+            </div>
+          )}
         </div>
 
-        <div style={s.hint}>
-          M2 只建立加密通道并测量延迟；画面串流（M3）和键鼠注入（M4）尚未接入，因此这里暂时看不到对方桌面。
+        <div style={{ display: 'flex', gap: 18, marginTop: 12, fontSize: 12, color: '#9aa6c0' }}>
+          <span>
+            <Pill tone={connected ? (stalled ? 'warn' : 'on') : 'off'}>
+              {connected ? (stalled ? '无画面' : '接收中') : '未连接'}
+            </Pill>
+          </span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {stats.width > 0 ? `${stats.width}×${stats.height}` : '—'} · {stats.fps.toFixed(1)} fps ·{' '}
+            {Math.round(stats.lastBytes / 1024)} KB/帧
+          </span>
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+            累计 {stats.frames} 帧 / {(stats.totalBytes / 1048576).toFixed(1)} MB
+          </span>
+          <span style={{ marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
+            RTT {connected ? `${status?.viewerLatencyMs ?? 0} ms` : '—'}
+          </span>
         </div>
       </div>
 
       <div style={s.card}>
-        <div style={s.key}>连接检查清单</div>
+        <div style={s.key}>会话</div>
+        <div style={s.row}>
+          <span style={s.key}>对端</span>
+          <span style={s.val}>{status?.viewerPeer || '—'}</span>
+        </div>
+        <div style={s.row}>
+          <span style={s.key}>地址</span>
+          <span style={s.val}>{connected ? addr : '—'}</span>
+        </div>
+        <div style={s.row}>
+          <span style={s.key}>往返延迟</span>
+          <span style={s.val}>{connected ? `${status?.viewerLatencyMs ?? 0} ms` : '—'}</span>
+        </div>
+        <div style={{ ...s.key, marginTop: 14 }}>对端指纹</div>
+        <div style={{ ...s.mono, marginTop: 4 }}>{sessions[0]?.fingerprint || '—'}</div>
+
+        <div style={{ ...s.key, marginTop: 18 }}>检查清单</div>
         <div style={s.hint}>
           1. 两台机器在同一子网，或路由可达。
           <br />
           2. 被控端点「开始监听」，Windows 防火墙放行该端口。
           <br />
-          3. 控制端输入的配对码与被控端显示的一致。
+          3. 配对码与被控端显示的一致。
           <br />
-          4. 首次连接会记录对方证书指纹；指纹变化说明对方换机器或重装了系统。
+          4. 被控端会自动开始推流；如果画面卡住，看被控端是否选了空显示器。
+        </div>
+
+        <div style={s.hint}>
+          画面只读：键鼠注入（M4）尚未接入，当前无法操作对方桌面。
         </div>
       </div>
     </div>

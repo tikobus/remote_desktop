@@ -88,6 +88,21 @@ export function PreviewURL(): $CancellablePromise<string> {
 }
 
 /**
+ * RemotePreviewURL is the MJPEG URL of the frames received from the remote
+ * host, or "" when the media server could not start.
+ */
+export function RemotePreviewURL(): $CancellablePromise<string> {
+    return $Call.ByID(582863122);
+}
+
+/**
+ * RemoteStats returns inbound stream statistics.
+ */
+export function RemoteStats(): $CancellablePromise<$models.RemoteStats> {
+    return $Call.ByID(1055175930);
+}
+
+/**
  * SetConfig validates and stores a new configuration.
  */
 export function SetConfig(c: config$0.Config): $CancellablePromise<void> {

@@ -160,3 +160,67 @@ func TestCloseDropsSessions(t *testing.T) {
 		t.Fatalf("sessions after host close = %d", n)
 	}
 }
+
+func TestBroadcastDeliversFrameToViewer(t *testing.T) {
+	h, _ := newHost(t, "999999")
+
+	frames := make(chan protocol.VideoFrameHeader, 4)
+	v, err := viewer.Connect(viewer.Options{
+		Version: "test",
+		Addr:    h.Addr().String(),
+		Code:    "999999",
+		Manager: session.NewManager(),
+		OnFrame: func(hdr protocol.VideoFrameHeader, jpeg []byte) {
+			if len(jpeg) > 0 {
+				select {
+				case frames <- hdr:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer v.Close()
+
+	hdr := protocol.VideoFrameHeader{
+		MonitorID:   1,
+		Codec:       "jpeg",
+		Width:       640,
+		Height:      360,
+		TimestampNS: 42,
+		KeyFrame:    true,
+	}
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+
+	// The session is registered before Connect returns, but the host side may
+	// still be between the handshake and the map insert.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && h.ActiveSessions() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.BroadcastVideo(hdr, jpeg)
+
+	select {
+	case got := <-frames:
+		if got != hdr {
+			t.Fatalf("header = %+v, want %+v", got, hdr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("viewer never received the broadcast frame")
+	}
+}
+
+func TestSendVideoKeepsNewestFrame(t *testing.T) {
+	c := newClient("c", nil)
+	for i := 1; i <= 5; i++ {
+		c.sendVideo(protocol.Frame{Type: protocol.MsgVideoFrame, Payload: []byte{byte(i)}})
+	}
+	if len(c.video) != 1 {
+		t.Fatalf("queue length = %d, want 1", len(c.video))
+	}
+	if got := <-c.video; got.Payload[0] != 5 {
+		t.Fatalf("queued frame = %v, want the newest (5)", got.Payload)
+	}
+}

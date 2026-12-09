@@ -51,6 +51,10 @@ func (c *Conn) ReadJSON(t protocol.MessageType, v any) error {
 	return protocol.DecodeJSON(f.Payload, v)
 }
 
+// SetWriteDeadline bounds the next write; a zero time clears it. Video frames
+// skip viewers that cannot keep up instead of blocking the capture loop.
+func (c *Conn) SetWriteDeadline(t time.Time) error { return c.nc.SetWriteDeadline(t) }
+
 // SetReadDeadline bounds the next read; a zero time clears it.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.nc.SetReadDeadline(t) }
 

@@ -45,7 +45,7 @@ export const s = {
   },
   screen: {
     width: '100%',
-    aspectRatio: '16 / 9',
+    maxHeight: 420,
     borderRadius: 10,
     objectFit: 'contain' as const,
     background: '#04050a',
@@ -54,7 +54,7 @@ export const s = {
   },
   placeholder: {
     width: '100%',
-    aspectRatio: '16 / 9',
+    minHeight: 260,
     borderRadius: 10,
     background: '#04050a',
     border: '1px dashed rgba(255,255,255,0.15)',

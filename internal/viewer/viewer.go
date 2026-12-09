@@ -40,6 +40,12 @@ type Options struct {
 	// the observed fingerprint is reported in Viewer.Fingerprint.
 	ExpectFingerprint string
 	Manager           *session.Manager
+	// OnClose is called once when the session ends for any reason, including a
+	// host that vanished without a DISCONNECT message.
+	OnClose func()
+	// OnFrame is called for every decoded video frame. It must not block: it
+	// runs on the read loop, and a slow handler stalls input and keepalives.
+	OnFrame func(protocol.VideoFrameHeader, []byte)
 }
 
 // Viewer is an established, authenticated session.
@@ -50,6 +56,8 @@ type Viewer struct {
 	addr        string
 	peerName    string
 	manager     *session.Manager
+	onFrame     func(protocol.VideoFrameHeader, []byte)
+	onClose     func()
 
 	latencyNS atomic.Int64
 	seq       atomic.Uint64
@@ -90,6 +98,8 @@ func Connect(opts Options) (*Viewer, error) {
 		addr:        opts.Addr,
 		peerName:    res.PeerName,
 		manager:     opts.Manager,
+		onFrame:     opts.OnFrame,
+		onClose:     opts.OnClose,
 		done:        make(chan struct{}),
 	}
 	opts.Manager.Add(session.Info{
@@ -151,11 +161,24 @@ func (v *Viewer) Close() error {
 // end tears the session down exactly once, whichever side noticed first. It is
 // called from Close and from the read loop, so a host that goes away also
 // clears the session entry in the UI.
+// Closed reports whether the session has already ended.
+func (v *Viewer) Closed() bool {
+	select {
+	case <-v.done:
+		return true
+	default:
+		return false
+	}
+}
+
 func (v *Viewer) end(reason string) {
 	v.endOnce.Do(func() {
 		close(v.done)
 		_ = v.conn.Close()
 		v.manager.Remove(v.id)
+		if v.onClose != nil {
+			v.onClose()
+		}
 		log.Printf("viewer: session %s ended (%s)", v.id, reason)
 	})
 }
@@ -209,6 +232,16 @@ func (v *Viewer) readLoop() {
 			if protocol.DecodeJSON(f.Payload, &p) == nil {
 				_ = v.conn.WriteJSON(protocol.MsgPong, protocol.Pong{Seq: p.Seq, TimestampNS: p.TimestampNS})
 			}
+		case protocol.MsgVideoFrame:
+			if v.onFrame == nil {
+				continue
+			}
+			hdr, data, err := protocol.DecodeVideoFrame(f.Payload)
+			if err != nil {
+				log.Printf("viewer: bad video frame: %v", err)
+				continue
+			}
+			v.onFrame(hdr, data)
 		case protocol.MsgDisconnect:
 			v.end("host disconnected")
 			return

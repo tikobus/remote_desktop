@@ -139,6 +139,13 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
         </div>
         <div style={s.hint}>控制端首次连接时会记录该指纹（TOFU），之后指纹变化会拒绝连接。</div>
 
+        <div style={{ ...s.key, marginTop: 18 }}>推流</div>
+        <div style={s.hint}>
+          {sessions.length > 0
+            ? '有控制端连接，正在按默认档位（1080p / q65 / 15fps）推流。想换画质可在「本机预览」页先手动开始预览并选择档位。'
+            : '有控制端连接时自动开始推流，最后一个连接断开后自动停止。'}
+        </div>
+
         <div style={{ ...s.key, marginTop: 18 }}>在线会话</div>
         {sessions.length === 0 ? (
           <div style={s.hint}>暂无控制端连接</div>

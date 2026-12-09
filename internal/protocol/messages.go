@@ -1,6 +1,10 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+)
 
 // Capability bit flags advertised during the handshake.
 const (
@@ -92,6 +96,38 @@ type InputEvent struct {
 	KeyCode uint16    `json:"keyCode,omitempty"`
 	Mods    uint32    `json:"mods,omitempty"`
 	Seq     uint64    `json:"seq,omitempty"`
+}
+
+// EncodeVideoFrame builds a MsgVideoFrame payload: the header length, the JSON
+// header, then the raw encoded frame. Keeping the JPEG outside the JSON avoids
+// base64 and its 33% size penalty.
+func EncodeVideoFrame(h VideoFrameHeader, data []byte) ([]byte, error) {
+	hdr, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 4+len(hdr)+len(data))
+	binary.BigEndian.PutUint32(buf[0:4], uint32(len(hdr)))
+	copy(buf[4:], hdr)
+	copy(buf[4+len(hdr):], data)
+	return buf, nil
+}
+
+// DecodeVideoFrame splits a MsgVideoFrame payload. The returned data aliases
+// payload.
+func DecodeVideoFrame(payload []byte) (VideoFrameHeader, []byte, error) {
+	var h VideoFrameHeader
+	if len(payload) < 4 {
+		return h, nil, fmt.Errorf("protocol: video frame payload too short: %d", len(payload))
+	}
+	n := int(binary.BigEndian.Uint32(payload[0:4]))
+	if n < 0 || 4+n > len(payload) {
+		return h, nil, fmt.Errorf("protocol: video header length %d exceeds payload %d", n, len(payload))
+	}
+	if err := json.Unmarshal(payload[4:4+n], &h); err != nil {
+		return h, nil, fmt.Errorf("protocol: decode video header: %w", err)
+	}
+	return h, payload[4+n:], nil
 }
 
 // EncodeJSON marshals a control message payload.

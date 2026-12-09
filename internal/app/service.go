@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mogu/remotedesk/internal/auth"
@@ -53,6 +54,9 @@ type Status struct {
 	ViewerPeer      string `json:"viewerPeer"`
 	ViewerName      string `json:"viewerName"`
 	ViewerLatencyMS int64  `json:"viewerLatencyMs"`
+
+	// RemotePreviewURL streams the frames received from the connected host.
+	RemotePreviewURL string `json:"remotePreviewUrl"`
 }
 
 // PreviewOptions configures the local capture/encode loop.
@@ -96,6 +100,21 @@ type PreviewStats struct {
 	LastError string  `json:"lastError"`
 }
 
+// RemoteStats reports the health of the inbound video stream.
+type RemoteStats struct {
+	Connected    bool    `json:"connected"`
+	Width        int     `json:"width"`
+	Height       int     `json:"height"`
+	FPS          float64 `json:"fps"`
+	Frames       uint64  `json:"frames"`
+	LastBytes    int     `json:"lastBytes"`
+	TotalBytes   uint64  `json:"totalBytes"`
+	LastFrameMS  int64   `json:"lastFrameMs"`
+	LastError    string  `json:"lastError"`
+	MonitorID    int     `json:"monitorId"`
+	DecodeTarget string  `json:"decodeTarget"`
+}
+
 // Service is the single Wails service backing the UI.
 type Service struct {
 	mu  sync.RWMutex
@@ -111,11 +130,17 @@ type Service struct {
 	captureOnce sync.Once
 	capturer    capture.Capturer
 	captureErr  error
+	// newCapturer is a test seam: tests inject a fake source so the capture and
+	// streaming loops can be exercised on any OS.
+	newCapturer func() (capture.Capturer, error)
 
 	pvMu     sync.Mutex
 	pvCancel context.CancelFunc
 	pvDone   chan struct{}
 	pvStats  PreviewStats
+	// autoStream records that the preview was started for a viewer, so it can be
+	// stopped again when the last viewer disconnects.
+	autoStream bool
 
 	// certDir overrides where the TLS identity lives; empty means the user
 	// config dir. Tests point it at a temp dir.
@@ -131,6 +156,15 @@ type Service struct {
 
 	vwMu   sync.Mutex
 	viewer *viewer.Viewer
+
+	// Inbound frames from the remote host get their own hub and media server so
+	// the UI can render them with a plain <img>, exactly like the local preview.
+	remoteHub    *preview.Hub
+	remoteMedia  *preview.Server
+	remoteMu     sync.Mutex
+	remoteStats  RemoteStats
+	remoteWindow time.Time
+	remoteFrames uint64
 }
 
 // NewService constructs the Wails service. Passing a nil hub creates a private
@@ -140,12 +174,34 @@ func NewService(hub *preview.Hub) *Service {
 		hub = preview.NewHub()
 	}
 	s := &Service{
-		cfg: config.Default(),
-		mgr: session.NewManager(),
-		hub: hub,
+		cfg:       config.Default(),
+		mgr:       session.NewManager(),
+		hub:       hub,
+		remoteHub: preview.NewHub(),
 	}
 	s.media, s.mediaErr = preview.NewServer(hub)
+	s.remoteMedia, _ = preview.NewServer(s.remoteHub)
 	return s
+}
+
+// RemotePreviewURL is the MJPEG URL of the frames received from the remote
+// host, or "" when the media server could not start.
+func (s *Service) RemotePreviewURL() string {
+	if s.remoteMedia == nil {
+		return ""
+	}
+	return s.remoteMedia.StreamURL()
+}
+
+// RemoteStats returns inbound stream statistics.
+func (s *Service) RemoteStats() RemoteStats {
+	s.remoteMu.Lock()
+	defer s.remoteMu.Unlock()
+	st := s.remoteStats
+	s.vwMu.Lock()
+	st.Connected = s.viewer != nil
+	s.vwMu.Unlock()
+	return st
 }
 
 // PreviewURL is the absolute MJPEG URL the UI should use as an <img> source,
@@ -183,6 +239,7 @@ func (s *Service) Status() Status {
 		CaptureError:     errMsg,
 		PreviewURL:       s.PreviewURL(),
 		PairingCode:      cfg.PairingCode,
+		RemotePreviewURL: s.RemotePreviewURL(),
 	}
 
 	s.hostMu.Lock()
@@ -237,6 +294,60 @@ func (s *Service) LANAddresses() []string {
 	return out
 }
 
+// dropViewer clears the connection handle after the session ended. The viewer is
+// identified by pointer so a stale callback cannot clobber a newer connection.
+func (s *Service) dropViewer(p *viewer.Viewer) {
+	if p == nil {
+		return
+	}
+	s.vwMu.Lock()
+	if s.viewer == p {
+		s.viewer = nil
+	}
+	s.vwMu.Unlock()
+	s.resetRemoteStats()
+}
+
+// resetRemoteStats zeroes the inbound stream counters so a later connection does
+// not inherit the previous session's numbers.
+func (s *Service) resetRemoteStats() {
+	s.remoteMu.Lock()
+	s.remoteStats = RemoteStats{}
+	s.remoteFrames = 0
+	s.remoteWindow = time.Time{}
+	s.remoteMu.Unlock()
+}
+
+// onRemoteFrame hands a received frame to the UI-facing hub. It runs on the
+// viewer read loop, so it must stay cheap: the hub copies the bytes once and
+// drops frames for subscribers that are behind.
+func (s *Service) onRemoteFrame(hdr protocol.VideoFrameHeader, jpeg []byte) {
+	s.remoteHub.Publish(preview.Frame{
+		JPEG:        jpeg,
+		Width:       hdr.Width,
+		Height:      hdr.Height,
+		TimestampNS: hdr.TimestampNS,
+	})
+
+	now := time.Now()
+	s.remoteMu.Lock()
+	s.remoteStats.Width = hdr.Width
+	s.remoteStats.Height = hdr.Height
+	s.remoteStats.MonitorID = hdr.MonitorID
+	s.remoteStats.Frames++
+	s.remoteStats.LastBytes = len(jpeg)
+	s.remoteStats.TotalBytes += uint64(len(jpeg))
+	s.remoteStats.LastFrameMS = now.UnixMilli()
+	s.remoteStats.LastError = ""
+	s.remoteFrames++
+	if elapsed := now.Sub(s.remoteWindow); elapsed >= time.Second {
+		s.remoteStats.FPS = float64(s.remoteFrames) / elapsed.Seconds()
+		s.remoteFrames = 0
+		s.remoteWindow = now
+	}
+	s.remoteMu.Unlock()
+}
+
 // identity lazily loads (or creates) the persistent TLS identity.
 func (s *Service) identity() (*transport.Identity, error) {
 	s.identOnce.Do(func() {
@@ -282,14 +393,15 @@ func (s *Service) StartHost(port int) (string, error) {
 
 	caps := protocol.CapVideo | protocol.CapMultiMon
 	h, err := host.Start(host.Options{
-		Version:      Version,
-		DeviceName:   cfg.DeviceName,
-		Platform:     runtime.GOOS + "/" + runtime.GOARCH,
-		Capabilities: caps,
-		Addr:         fmt.Sprintf("%s:%d", cfg.ListenAddr, port),
-		Code:         code,
-		Identity:     ident,
-		Manager:      s.mgr,
+		Version:         Version,
+		DeviceName:      cfg.DeviceName,
+		Platform:        runtime.GOOS + "/" + runtime.GOARCH,
+		Capabilities:    caps,
+		Addr:            fmt.Sprintf("%s:%d", cfg.ListenAddr, port),
+		Code:            code,
+		Identity:        ident,
+		Manager:         s.mgr,
+		OnSessionChange: s.onHostSessions,
 	})
 	if err != nil {
 		return "", err
@@ -341,6 +453,11 @@ func (s *Service) Connect(addr, code string) error {
 		return errors.New("app: already connected")
 	}
 
+	// The close callback needs the viewer itself, which only exists after the
+	// dial returns; the pointer is published through an atomic so a session that
+	// dies during the handshake still clears the right handle.
+	var self atomic.Pointer[viewer.Viewer]
+
 	v, err := viewer.Connect(viewer.Options{
 		Version:           Version,
 		DeviceName:        cfg.DeviceName,
@@ -350,6 +467,11 @@ func (s *Service) Connect(addr, code string) error {
 		Code:              strings.TrimSpace(code),
 		ExpectFingerprint: "", // TOFU: adopted on first contact
 		Manager:           s.mgr,
+		OnFrame:           s.onRemoteFrame,
+		// The host can disappear at any time; dropping the handle keeps Status()
+		// from reporting a session that no longer exists. It must not touch
+		// s.viewer here, because the field is only set after Connect returns.
+		OnClose: func() { s.dropViewer(self.Load()) },
 	})
 	if err != nil {
 		return err
@@ -363,6 +485,11 @@ func (s *Service) Connect(addr, code string) error {
 	}
 	s.viewer = v
 	s.vwMu.Unlock()
+	self.Store(v)
+	if v.Closed() {
+		s.dropViewer(v)
+		return errors.New("app: connection closed during handshake")
+	}
 
 	log.Printf("viewer: connected to %s (%s)", addr, v.PeerName())
 	return nil
@@ -374,6 +501,7 @@ func (s *Service) Disconnect() error {
 	v := s.viewer
 	s.viewer = nil
 	s.vwMu.Unlock()
+	s.resetRemoteStats()
 	if v == nil {
 		return nil
 	}
@@ -478,7 +606,11 @@ func (s *Service) PreviewStats() PreviewStats {
 
 func (s *Service) capturerInstance() capture.Capturer {
 	s.captureOnce.Do(func() {
-		s.capturer, s.captureErr = capture.New()
+		newFn := s.newCapturer
+		if newFn == nil {
+			newFn = capture.New
+		}
+		s.capturer, s.captureErr = newFn()
 	})
 	return s.capturer
 }
@@ -558,6 +690,14 @@ func (s *Service) previewLoop(ctx context.Context, done chan struct{}, c capture
 			Height:      res.Height,
 			TimestampNS: frame.TimestampNS,
 		})
+		s.broadcastVideo(protocol.VideoFrameHeader{
+			MonitorID:   frame.MonitorID,
+			Codec:       "jpeg",
+			Width:       res.Width,
+			Height:      res.Height,
+			TimestampNS: frame.TimestampNS,
+			KeyFrame:    true, // every JPEG is independently decodable
+		}, res.Data)
 		frames++
 
 		s.updateStats(func(st *PreviewStats) {
@@ -594,6 +734,50 @@ func (s *Service) updateStats(fn func(*PreviewStats)) {
 	s.pvMu.Lock()
 	fn(&s.pvStats)
 	s.pvMu.Unlock()
+}
+
+// broadcastVideo forwards a frame to every connected viewer. It is a no-op when
+// the host is not running, so the local preview keeps working standalone.
+func (s *Service) broadcastVideo(hdr protocol.VideoFrameHeader, jpeg []byte) {
+	s.hostMu.Lock()
+	h := s.host
+	s.hostMu.Unlock()
+	if h == nil {
+		return
+	}
+	h.BroadcastVideo(hdr, jpeg)
+}
+
+// onHostSessions starts streaming when the first viewer connects and stops it
+// once the last one leaves, but only when the stream was started implicitly. A
+// preview the user started by hand is left alone.
+func (s *Service) onHostSessions(active int) {
+	if active > 0 {
+		s.pvMu.Lock()
+		running := s.pvStats.Running
+		s.pvMu.Unlock()
+		if running {
+			return
+		}
+		if err := s.StartPreview(PreviewOptions{}); err != nil {
+			log.Printf("host: auto-start streaming: %v", err)
+			return
+		}
+		s.pvMu.Lock()
+		s.autoStream = true
+		s.pvMu.Unlock()
+		log.Printf("host: %d viewer(s) connected, streaming started", active)
+		return
+	}
+
+	s.pvMu.Lock()
+	auto := s.autoStream
+	s.autoStream = false
+	s.pvMu.Unlock()
+	if auto {
+		s.StopPreview()
+		log.Printf("host: no viewers left, streaming stopped")
+	}
 }
 
 // ServiceShutdown implements application.ServiceShutdown.

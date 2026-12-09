@@ -36,17 +36,20 @@ type Options struct {
 	Manager  *session.Manager
 	// Approve, when set, is consulted after the code matched.
 	Approve func(session.HandshakeResult) bool
+	// OnSessionChange reports how many viewers are connected after every
+	// connect/disconnect. The service uses it to start streaming on demand.
+	OnSessionChange func(active int)
 }
 
 // Host is a running listener.
 type Host struct {
-	opts   Options
-	srv    *transport.Server
-	mu     sync.Mutex
-	conns  map[string]*transport.Conn
-	done   chan struct{}
-	closed bool
-	wg     sync.WaitGroup
+	opts    Options
+	srv     *transport.Server
+	mu      sync.Mutex
+	clients map[string]*client
+	done    chan struct{}
+	closed  bool
+	wg      sync.WaitGroup
 }
 
 // Start binds the listener and begins accepting viewers.
@@ -59,10 +62,10 @@ func Start(opts Options) (*Host, error) {
 		return nil, err
 	}
 	h := &Host{
-		opts:  opts,
-		srv:   srv,
-		conns: make(map[string]*transport.Conn),
-		done:  make(chan struct{}),
+		opts:    opts,
+		srv:     srv,
+		clients: make(map[string]*client),
+		done:    make(chan struct{}),
 	}
 	h.wg.Add(1)
 	go h.acceptLoop()
@@ -90,20 +93,49 @@ func (h *Host) Close() error {
 		return nil
 	}
 	h.closed = true
-	conns := make([]*transport.Conn, 0, len(h.conns))
-	for _, c := range h.conns {
-		conns = append(conns, c)
+	clients := make([]*client, 0, len(h.clients))
+	for _, c := range h.clients {
+		clients = append(clients, c)
 	}
 	h.mu.Unlock()
 
 	close(h.done)
 	err := h.srv.Close()
-	for _, c := range conns {
-		_ = c.WriteJSON(protocol.MsgDisconnect, protocol.Disconnect{Reason: "host stopped"})
-		_ = c.Close()
+	for _, c := range clients {
+		_ = c.conn.WriteJSON(protocol.MsgDisconnect, protocol.Disconnect{Reason: "host stopped"})
+		c.close()
 	}
 	h.wg.Wait()
 	return err
+}
+
+// ActiveSessions reports how many viewers are connected.
+func (h *Host) ActiveSessions() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients)
+}
+
+// BroadcastVideo sends one encoded frame to every connected viewer. Viewers
+// that cannot keep up skip frames instead of slowing the capture loop down.
+func (h *Host) BroadcastVideo(hdr protocol.VideoFrameHeader, jpeg []byte) {
+	payload, err := protocol.EncodeVideoFrame(hdr, jpeg)
+	if err != nil {
+		log.Printf("host: encode video header: %v", err)
+		return
+	}
+	frame := protocol.Frame{Type: protocol.MsgVideoFrame, Payload: payload}
+
+	h.mu.Lock()
+	clients := make([]*client, 0, len(h.clients))
+	for _, c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.Unlock()
+
+	for _, c := range clients {
+		c.sendVideo(frame)
+	}
 }
 
 func (h *Host) acceptLoop() {
@@ -173,26 +205,44 @@ func (h *Host) serve(c *transport.Conn) {
 		StartedAt:    time.Now(),
 	}
 
+	cl := newClient(id, c)
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		_ = c.Close()
 		return
 	}
-	h.conns[id] = c
+	h.clients[id] = cl
+	active := len(h.clients)
 	h.mu.Unlock()
+
 	h.opts.Manager.Add(info)
 	log.Printf("host: session %s established with %s (%s)", id, peer, hres.PeerName)
+	h.notifySessionChange(active)
 
-	// TODO(M3/M4): dispatch MsgVideoFrame and MsgInputEvent here.
+	h.wg.Add(1)
+	go func() {
+		defer h.wg.Done()
+		cl.writeLoop()
+	}()
+
+	// TODO(M4): dispatch MsgInputEvent here.
 	h.readLoop(c)
 
 	h.mu.Lock()
-	delete(h.conns, id)
+	delete(h.clients, id)
+	active = len(h.clients)
 	h.mu.Unlock()
+	cl.close()
 	h.opts.Manager.Remove(id)
-	_ = c.Close()
+	h.notifySessionChange(active)
 	log.Printf("host: session %s closed", id)
+}
+
+func (h *Host) notifySessionChange(active int) {
+	if h.opts.OnSessionChange != nil {
+		h.opts.OnSessionChange(active)
+	}
 }
 
 func (h *Host) readLoop(c *transport.Conn) {
@@ -213,6 +263,8 @@ func (h *Host) readLoop(c *transport.Conn) {
 			}
 		case protocol.MsgPong, protocol.MsgCapabilities:
 			// Nothing to do yet.
+		case protocol.MsgVideoFrame:
+			// The host never receives video.
 		case protocol.MsgDisconnect:
 			return
 		default:

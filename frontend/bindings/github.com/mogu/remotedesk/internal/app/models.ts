@@ -46,6 +46,23 @@ export interface PreviewStats {
 }
 
 /**
+ * RemoteStats reports the health of the inbound video stream.
+ */
+export interface RemoteStats {
+    "connected": boolean;
+    "width": number;
+    "height": number;
+    "fps": number;
+    "frames": number;
+    "lastBytes": number;
+    "totalBytes": number;
+    "lastFrameMs": number;
+    "lastError": string;
+    "monitorId": number;
+    "decodeTarget": string;
+}
+
+/**
  * Status is a snapshot shown on the UI home screen.
  */
 export interface Status {
@@ -76,4 +93,9 @@ export interface Status {
     "viewerPeer": string;
     "viewerName": string;
     "viewerLatencyMs": number;
+
+    /**
+     * RemotePreviewURL streams the frames received from the connected host.
+     */
+    "remotePreviewUrl": string;
 }

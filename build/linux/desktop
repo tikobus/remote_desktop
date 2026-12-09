@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=RemoteDesk
+Comment=LAN Remote Desktop Control
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/remotedesk %u
+Terminal=false
+Type=Application
+Icon=remotedesk
+Categories=Utility;
+StartupWMClass=remotedesk
+
+ 

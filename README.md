@@ -1,0 +1,77 @@
+# RemoteDesk
+
+局域网远程桌面控制软件。同一程序同时具备 **被控端（Host / 服务端）** 与 **控制端（Viewer / 客户端）** 能力。
+
+- **平台优先级**：Windows 优先（v1），macOS / Linux 后续。
+- **GUI**：Wails v3（v3.1.0）+ React + TypeScript。
+- **传输**：局域网 TCP + 长度前缀帧；M2 接入 TLS 1.3。
+- **编码**：M1 先用 JPEG/WebP，后续 H.264 硬件编码。
+
+开发计划与架构详见 [`docs/开发计划.md`](docs/开发计划.md)。
+
+## 当前进度
+
+- ✅ **M0 项目骨架**：Wails v3 工程、`internal/` 分层、协议帧、配对码、会话管理、Wails 服务绑定、单元测试、Windows 交叉编译验证。
+
+## 目录结构
+
+```
+.
+├── main.go                 # Wails 入口
+├── internal/
+│   ├── app/                # 暴露给前端的 Wails 服务
+│   ├── auth/               # 配对码生成/校验
+│   ├── capture/            # 屏幕采集（windows / other 分平台）
+│   ├── config/             # 配置
+│   ├── input/              # 键鼠注入（windows / other 分平台）
+│   ├── protocol/           # 线上帧格式与消息定义
+│   ├── session/            # 会话管理
+│   └── transport/          # TCP 监听/拨号
+├── frontend/               # React + TS UI（Wails 自动生成 bindings）
+├── build/                  # Wails 各平台构建配置
+└── docs/                   # 开发计划
+```
+
+## 环境要求
+
+- Go 1.26+
+- Node.js 20+ / npm
+- Wails v3 CLI：`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`
+- Windows 实机或 VM（运行与联调）；macOS 上可交叉编译出 `.exe`
+
+## 构建
+
+### 从 macOS 交叉编译 Windows（CGO=0，无需 Docker）
+
+```bash
+# 通用 64 位 Windows
+wails3 task build GOOS=windows ARCH=amd64
+
+# Windows on ARM
+wails3 task build GOOS=windows ARCH=arm64
+```
+
+产物：`bin/remotedesk.exe`（或 `bin/remotedesk-arm64.exe`）。
+
+### 在 Windows 上本地构建
+
+```powershell
+wails3 task build
+```
+
+### 开发模式（热重载）
+
+```bash
+wails3 dev
+```
+
+## 测试
+
+```bash
+go test ./internal/...
+```
+
+## 说明
+
+- `go build ./...` 会尝试编译 `build/ios` 等平台辅助包而报错，这是模板目录所致；请使用 `wails3 task build` 或 `go build .`。
+- 真正的屏幕采集与输入注入需在 Windows 上运行验证；macOS 上相关实现为占位（返回 `ErrUnsupported`）。

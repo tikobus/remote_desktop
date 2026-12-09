@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MsixPackagingToolTemplate
+    xmlns="http://schemas.microsoft.com/msix/packaging/msixpackagingtool/template/2022">
+    <Settings
+        AllowTelemetry="false"
+        ApplyACLsToPackageFiles="true"
+        GenerateCommandLineFile="true"
+        AllowPromptForPassword="false">
+    </Settings>
+    <Installer
+        Path="remotedesk"
+        Arguments=""
+        InstallLocation="C:\Program Files\Mogu\RemoteDesk">
+    </Installer>
+    <PackageInformation
+        PackageName="RemoteDesk"
+        PackageDisplayName="RemoteDesk"
+        PublisherName="CN=Mogu"
+        PublisherDisplayName="Mogu"
+        Version="0.1.0.0"
+        PackageDescription="LAN Remote Desktop Control">
+        <Capabilities>
+            <Capability Name="runFullTrust" />
+            
+        </Capabilities>
+        <Applications>
+            <Application
+                Id="com.mogu.remotedesk"
+                Description="LAN Remote Desktop Control"
+                DisplayName="RemoteDesk"
+                ExecutableName="remotedesk"
+                EntryPoint="Windows.FullTrustApplication">
+                
+            </Application>
+        </Applications>
+        <Resources>
+            <Resource Language="en-us" />
+        </Resources>
+        <Dependencies>
+            <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.19041.0" />
+        </Dependencies>
+        <Properties>
+            <Framework>false</Framework>
+            <DisplayName>RemoteDesk</DisplayName>
+            <PublisherDisplayName>Mogu</PublisherDisplayName>
+            <Description>LAN Remote Desktop Control</Description>
+            <Logo>Assets\AppIcon.png</Logo>
+        </Properties>
+    </PackageInformation>
+    <SaveLocation PackagePath="remotedesk.msix" />
+    <PackageIntegrity>
+        <CertificatePath></CertificatePath>
+    </PackageIntegrity>
+</MsixPackagingToolTemplate>

@@ -65,6 +65,33 @@ wails3 task build
 wails3 dev
 ```
 
+## 发布（GitHub Releases）
+
+打 tag 即自动构建并发布：
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+或到 Actions 页面手动运行 `Release` 工作流并填写 tag。
+
+发布的产物：
+
+| 平台 | 文件 |
+| --- | --- |
+| Windows x64 | `RemoteDesk-windows-amd64.exe` |
+| Windows ARM64 | `RemoteDesk-windows-arm64.exe` |
+| macOS Apple Silicon（预览） | `RemoteDesk-macos-arm64.zip` |
+| 校验 | `SHA256SUMS.txt` |
+
+## 持续集成
+
+- `.github/workflows/ci.yml`：push/PR 时跑 `go vet`、竞态单测、前端构建与 Windows 交叉编译校验。
+- `.github/workflows/release.yml`：tag `v*` 或手动触发，构建多平台产物并发布 Release。
+
+CI 关键点：Windows 目标代码为纯 Go，`CGO_ENABLED=0` 即可在 Ubuntu runner 上交叉编译；Wails CLI 也以 `CGO_ENABLED=0` 安装，无需 GTK/WebKit 依赖。
+
 ## 测试
 
 ```bash

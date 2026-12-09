@@ -1,7 +1,7 @@
 // Package capture provides screen capture behind a platform-neutral interface.
 //
 // Implementations are selected at build time:
-//   - capture_windows.go — Windows (DXGI Desktop Duplication, M1)
+//   - capture_windows.go — Windows (GDI BitBlt, M1; DXGI backend later)
 //   - capture_other.go   — macOS/Linux placeholders (v1.x)
 package capture
 
@@ -25,6 +25,9 @@ type Monitor struct {
 }
 
 // Frame is a captured screen image for one monitor.
+//
+// Image is owned by the Capturer and reused across calls: consumers must
+// finish reading (or copy) it before the next Capture call.
 type Frame struct {
 	MonitorID   int
 	Image       *image.RGBA
@@ -35,8 +38,9 @@ type Frame struct {
 type Capturer interface {
 	// Monitors enumerates available displays.
 	Monitors() ([]Monitor, error)
-	// Capture returns the current frame for monitorID.
-	// Implementations should return the latest frame and may block briefly.
+	// Capture returns the current frame for monitorID. A negative id means
+	// "the primary display". Implementations may block briefly (e.g. waiting
+	// for the next DXGI frame).
 	Capture(monitorID int) (*Frame, error)
 	// Close releases platform resources.
 	Close() error

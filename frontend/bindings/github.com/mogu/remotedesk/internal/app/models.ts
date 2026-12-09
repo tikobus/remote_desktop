@@ -9,6 +9,43 @@ import * as config$0 from "../config/models.js";
 import * as session$0 from "../session/models.js";
 
 /**
+ * PreviewOptions configures the local capture/encode loop.
+ */
+export interface PreviewOptions {
+    /**
+     * -1 = primary display
+     */
+    "monitorId": number;
+
+    /**
+     * JPEG quality, 1-100
+     */
+    "quality": number;
+
+    /**
+     * 0 < scale <= 1
+     */
+    "scale": number;
+    "targetFps": number;
+}
+
+/**
+ * PreviewStats reports the health of the capture loop.
+ */
+export interface PreviewStats {
+    "running": boolean;
+    "monitorId": number;
+    "width": number;
+    "height": number;
+    "fps": number;
+    "captureMs": number;
+    "encodeMs": number;
+    "frames": number;
+    "lastBytes": number;
+    "lastError": string;
+}
+
+/**
  * Status is a snapshot shown on the UI home screen.
  */
 export interface Status {
@@ -17,4 +54,6 @@ export interface Status {
     "config": config$0.Config;
     "sessions": session$0.Info[] | null;
     "captureAvailable": boolean;
+    "captureError": string;
+    "previewUrl": string;
 }

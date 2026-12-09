@@ -12,6 +12,9 @@
 ## 当前进度
 
 - ✅ **M0 项目骨架**：Wails v3 工程、`internal/` 分层、协议帧、配对码、会话管理、Wails 服务绑定、单元测试、Windows 交叉编译验证。
+- 🚧 **M1 本机回环**（代码完成，待 Windows 实机验证）：GDI BitBlt 采集 → JPEG 编码 → MJPEG 推流 → 前端 `<img>` 实时预览，UI 显示 fps / 采集 ms / 编码 ms / 帧大小。
+
+> 当前还不支持两台机器互相控制：网络传输（M2）、远程渲染（M3）、输入注入（M4）尚未接入。
 
 ## 目录结构
 
@@ -21,9 +24,11 @@
 ├── internal/
 │   ├── app/                # 暴露给前端的 Wails 服务
 │   ├── auth/               # 配对码生成/校验
-│   ├── capture/            # 屏幕采集（windows / other 分平台）
+│   ├── capture/            # 屏幕采集（windows: GDI BitBlt；other: 占位）
 │   ├── config/             # 配置
+│   ├── encode/             # JPEG 编码 + 缩放
 │   ├── input/              # 键鼠注入（windows / other 分平台）
+│   ├── preview/            # 本机预览 MJPEG 流（挂在内置 HTTP 服务上）
 │   ├── protocol/           # 线上帧格式与消息定义
 │   ├── session/            # 会话管理
 │   └── transport/          # TCP 监听/拨号
@@ -64,6 +69,27 @@ wails3 task build
 ```bash
 wails3 dev
 ```
+
+## 在 Windows 上验证 M1（本机预览）
+
+1. 运行 `bin/remotedesk.exe`（或 `wails3 dev`）。
+2. 选择显示器与画质预设，点击「开始预览」，右侧面板会显示 `fps / 采集耗时 / 编码耗时 / 帧大小`。
+3. 采集链路：GDI `BitBlt` + `GetDIBits` → JPEG 编码（可选缩放）→ MJPEG 推流 → 前端 `<img>` 渲染。
+
+帧从采集循环经 `internal/preview` 的 Hub 送到一个 **只绑定 127.0.0.1 的独立 HTTP 监听**（随机端口 + 随机 16 位 hex token），启动时会把完整 URL 打到日志里：
+
+```
+preview stream: http://127.0.0.1:51234/preview/3f9a.../stream
+```
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /preview/<token>/stream` | `multipart/x-mixed-replace` MJPEG 流 |
+| `GET /preview/<token>/frame.jpg` | 最近一帧的 JPEG（未开始采集时返回 503） |
+
+> 为什么不走 Wails asset server：Wails v3 在 Windows 上的响应写入器会把整个响应体缓存在内存里、handler 返回后才交给 WebView2（`internal/assetserver/webview/responsewriter_windows.go` 里明确注明不支持流式），MJPEG 这种无限响应永远渲染不出来。WebView2 对非 `wails.localhost` 的请求会回落到系统网络栈，所以 127.0.0.1 独立端口可以正常流式显示。
+
+> 性能基线（Apple M2 实测，仅参考）：1080p@q70 单帧编码约 27 ms，0.5 缩放约 10 ms。因此默认档位为 1080p@15fps，追求高帧率请选「流畅 720p」。
 
 ## 发布（GitHub Releases）
 

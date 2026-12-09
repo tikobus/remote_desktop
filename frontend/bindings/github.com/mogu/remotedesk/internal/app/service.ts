@@ -12,6 +12,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as capture$0 from "../capture/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -33,6 +36,28 @@ export function GetConfig(): $CancellablePromise<config$0.Config> {
 }
 
 /**
+ * ListMonitors enumerates the displays available for capture.
+ */
+export function ListMonitors(): $CancellablePromise<capture$0.Monitor[] | null> {
+    return $Call.ByID(3203693398);
+}
+
+/**
+ * PreviewStats returns a snapshot of the capture loop statistics.
+ */
+export function PreviewStats(): $CancellablePromise<$models.PreviewStats> {
+    return $Call.ByID(2630028166);
+}
+
+/**
+ * PreviewURL is the absolute MJPEG URL the UI should use as an <img> source,
+ * or "" when the media server could not start.
+ */
+export function PreviewURL(): $CancellablePromise<string> {
+    return $Call.ByID(322975372);
+}
+
+/**
  * SetConfig validates and stores a new configuration.
  */
 export function SetConfig(c: config$0.Config): $CancellablePromise<void> {
@@ -40,8 +65,22 @@ export function SetConfig(c: config$0.Config): $CancellablePromise<void> {
 }
 
 /**
+ * StartPreview begins capturing, encoding and publishing frames.
+ */
+export function StartPreview(opts: $models.PreviewOptions): $CancellablePromise<void> {
+    return $Call.ByID(2865200933, opts);
+}
+
+/**
  * Status returns the current application state.
  */
 export function Status(): $CancellablePromise<$models.Status> {
     return $Call.ByID(1195515939);
+}
+
+/**
+ * StopPreview stops the capture loop. It is safe to call when not running.
+ */
+export function StopPreview(): $CancellablePromise<void> {
+    return $Call.ByID(1817786043);
 }

@@ -7,5 +7,7 @@ export {
 };
 
 export type {
+    PreviewOptions,
+    PreviewStats,
     Status
 } from "./models.js";

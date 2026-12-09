@@ -114,6 +114,14 @@ export function SendInput(ev: protocol$0.InputEvent): $CancellablePromise<void> 
 }
 
 /**
+ * SetClipboardEnabled turns clipboard sync on or off in both directions. Text
+ * already on either clipboard is left alone.
+ */
+export function SetClipboardEnabled(on: boolean): $CancellablePromise<void> {
+    return $Call.ByID(567891860, on);
+}
+
+/**
  * SetConfig validates and stores a new configuration.
  */
 export function SetConfig(c: config$0.Config): $CancellablePromise<void> {

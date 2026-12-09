@@ -15,6 +15,7 @@ import (
 
 	"github.com/mogu/remotedesk/internal/auth"
 	"github.com/mogu/remotedesk/internal/capture"
+	"github.com/mogu/remotedesk/internal/clipboard"
 	"github.com/mogu/remotedesk/internal/config"
 	"github.com/mogu/remotedesk/internal/encode"
 	"github.com/mogu/remotedesk/internal/host"
@@ -50,6 +51,10 @@ type Status struct {
 	InputEnabled bool `json:"inputEnabled"`
 	// InputAvailable is false when the platform has no injector (non-Windows).
 	InputAvailable bool `json:"inputAvailable"`
+	// Clipboard sync state for this machine.
+	ClipboardAvailable bool   `json:"clipboardAvailable"`
+	ClipboardEnabled   bool   `json:"clipboardEnabled"`
+	ClipboardSynced    uint64 `json:"clipboardSynced"`
 
 	// TLS identity used to pin this device.
 	LocalFingerprint string `json:"localFingerprint"`
@@ -171,6 +176,14 @@ type Service struct {
 	vwMu   sync.Mutex
 	viewer *viewer.Viewer
 
+	// Clipboard sync runs in both roles off one local clipboard.
+	// newClipboard is a test seam; nil means clipboard.New.
+	newClipboard func() (clipboard.Clipboard, error)
+	clipOnce     sync.Once
+	clip         *clipboard.Syncer
+	clipTic      *time.Ticker
+	clipStop     chan struct{}
+
 	// Inbound frames from the remote host get their own hub and media server so
 	// the UI can render them with a plain <img>, exactly like the local preview.
 	remoteHub    *preview.Hub
@@ -199,6 +212,102 @@ func NewService(hub *preview.Hub) *Service {
 	s.media, s.mediaErr = preview.NewServer(hub)
 	s.remoteMedia, _ = preview.NewServer(s.remoteHub)
 	return s
+}
+
+// clipboardPollInterval is the clipboard polling period. 400ms is well under
+// the time a user needs to copy and then paste, and the poll itself is a single
+// cheap syscall (the sequence number needs no clipboard lock).
+const clipboardPollInterval = 400 * time.Millisecond
+
+// syncer returns the clipboard syncer, creating it on first use. A platform
+// without a clipboard backend yields a disabled syncer rather than an error, so
+// the rest of the app keeps working.
+func (s *Service) syncer() *clipboard.Syncer {
+	s.clipOnce.Do(func() {
+		newCB := s.newClipboard
+		if newCB == nil {
+			newCB = clipboard.New
+		}
+		cb, err := newCB()
+		if err != nil {
+			log.Printf("app: clipboard unavailable: %v", err)
+			cb = nil
+		}
+		s.clip = clipboard.NewSyncer(cb, s.pushLocalClipboard)
+		if cb != nil {
+			s.startClipboardWatch(s.clip)
+		}
+	})
+	return s.clip
+}
+
+// startClipboardWatch polls the local clipboard for as long as the app runs.
+//
+// Changes made while no peer is connected are recorded but not queued: pasting
+// a stale clipboard into a machine that connects later would be surprising.
+func (s *Service) startClipboardWatch(sc *clipboard.Syncer) {
+	if !sc.Available() {
+		return
+	}
+	s.clipStop = make(chan struct{})
+	s.clipTic = time.NewTicker(clipboardPollInterval)
+	go func() {
+		for {
+			select {
+			case <-s.clipStop:
+				return
+			case <-s.clipTic.C:
+				sc.Poll()
+			}
+		}
+	}()
+}
+
+// stopClipboardWatch ends the poll loop. Safe to call more than once.
+func (s *Service) stopClipboardWatch() {
+	if s.clipStop == nil {
+		return
+	}
+	select {
+	case <-s.clipStop:
+	default:
+		close(s.clipStop)
+	}
+	if s.clipTic != nil {
+		s.clipTic.Stop()
+	}
+}
+
+// pushLocalClipboard forwards text the user copied to whoever is connected.
+func (s *Service) pushLocalClipboard(text string) {
+	if !s.syncer().Enabled() {
+		return
+	}
+	s.hostMu.Lock()
+	h := s.host
+	s.hostMu.Unlock()
+	if h != nil && h.ActiveSessions() > 0 {
+		h.BroadcastClipboard(text)
+	}
+	if v := s.currentViewer(); v != nil {
+		if err := v.SendClipboard(text); err != nil {
+			log.Printf("app: send clipboard: %v", err)
+		}
+	}
+}
+
+// currentViewer returns the live viewer session, or nil.
+func (s *Service) currentViewer() *viewer.Viewer {
+	s.vwMu.Lock()
+	defer s.vwMu.Unlock()
+	return s.viewer
+}
+
+// applyRemoteClipboard writes text a peer copied to the local clipboard.
+func (s *Service) applyRemoteClipboard(text string) {
+	if err := s.syncer().Apply(text); err != nil {
+		log.Printf("app: apply clipboard: %v", err)
+	}
 }
 
 // RemotePreviewURL is the MJPEG URL of the frames received from the remote
@@ -263,10 +372,16 @@ func (s *Service) Status() Status {
 	if h := s.host; h != nil {
 		st.HostRunning = true
 		st.HostAddr = h.Addr().String()
-		st.InputEnabled = h.InputEnabled()
 	}
 	s.hostMu.Unlock()
+	// Report the remembered setting, not the host's copy: the switch must keep
+	// its position while the host is stopped.
+	st.InputEnabled = s.inputOn.Load()
 	st.InputAvailable = s.injector() != nil
+	cs := s.syncer().Stats()
+	st.ClipboardAvailable = cs.Available
+	st.ClipboardEnabled = cs.Enabled
+	st.ClipboardSynced = cs.Pushed + cs.Applied
 	if ident, err := s.identity(); err == nil {
 		st.LocalFingerprint = ident.Fingerprint
 	}
@@ -419,6 +534,17 @@ func (s *Service) SendInput(ev protocol.InputEvent) error {
 	return v.SendInput(ev)
 }
 
+// SetClipboardEnabled turns clipboard sync on or off in both directions. Text
+// already on either clipboard is left alone.
+func (s *Service) SetClipboardEnabled(on bool) error {
+	s.syncer().SetEnabled(on)
+	// Re-baseline so re-enabling does not push whatever accumulated meanwhile.
+	if on {
+		s.syncer().Poll()
+	}
+	return nil
+}
+
 // SetInputEnabled lets the user cut remote control while keeping the video
 // stream alive ("看可以，别动我的鼠标").
 func (s *Service) SetInputEnabled(on bool) error {
@@ -475,7 +601,10 @@ func (s *Service) StartHost(port int) (string, error) {
 		return "", err
 	}
 
-	caps := protocol.CapVideo | protocol.CapMultiMon
+	caps := protocol.CapVideo | protocol.CapMultiMon | protocol.CapClipboard
+	if s.injector() != nil {
+		caps |= protocol.CapInput
+	}
 	h, err := host.Start(host.Options{
 		Version:         Version,
 		DeviceName:      cfg.DeviceName,
@@ -486,6 +615,7 @@ func (s *Service) StartHost(port int) (string, error) {
 		Identity:        ident,
 		Manager:         s.mgr,
 		Injector:        s.injector(),
+		OnClipboard:     s.applyRemoteClipboard,
 		OnSessionChange: s.onHostSessions,
 	})
 	if err != nil {
@@ -551,12 +681,13 @@ func (s *Service) Connect(addr, code string) error {
 		Version:           Version,
 		DeviceName:        cfg.DeviceName,
 		Platform:          runtime.GOOS + "/" + runtime.GOARCH,
-		Capabilities:      protocol.CapVideo | protocol.CapInput,
+		Capabilities:      protocol.CapVideo | protocol.CapInput | protocol.CapClipboard,
 		Addr:              addr,
 		Code:              strings.TrimSpace(code),
 		ExpectFingerprint: "", // TOFU: adopted on first contact
 		Manager:           s.mgr,
 		OnFrame:           s.onRemoteFrame,
+		OnClipboard:       s.applyRemoteClipboard,
 		// The host can disappear at any time; dropping the handle keeps Status()
 		// from reporting a session that no longer exists. It must not touch
 		// s.viewer here, because the field is only set after Connect returns.
@@ -875,6 +1006,7 @@ func (s *Service) onHostSessions(active int) {
 func (s *Service) ServiceShutdown() error {
 	_ = s.Disconnect()
 	_ = s.StopHost()
+	s.stopClipboardWatch()
 	s.stopPreview()
 	if s.capturer != nil {
 		_ = s.capturer.Close()

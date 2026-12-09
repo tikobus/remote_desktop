@@ -46,6 +46,9 @@ type Options struct {
 	// OnFrame is called for every decoded video frame. It must not block: it
 	// runs on the read loop, and a slow handler stalls input and keepalives.
 	OnFrame func(protocol.VideoFrameHeader, []byte)
+	// OnClipboard is called with text the host copied. It runs on the read loop
+	// and must not block.
+	OnClipboard func(text string)
 }
 
 // Viewer is an established, authenticated session.
@@ -57,6 +60,7 @@ type Viewer struct {
 	peerName    string
 	manager     *session.Manager
 	onFrame     func(protocol.VideoFrameHeader, []byte)
+	onClipboard func(text string)
 	onClose     func()
 
 	latencyNS atomic.Int64
@@ -99,6 +103,7 @@ func Connect(opts Options) (*Viewer, error) {
 		peerName:    res.PeerName,
 		manager:     opts.Manager,
 		onFrame:     opts.OnFrame,
+		onClipboard: opts.OnClipboard,
 		onClose:     opts.OnClose,
 		done:        make(chan struct{}),
 	}
@@ -166,6 +171,19 @@ func (v *Viewer) SendInput(ev protocol.InputEvent) error {
 	default:
 	}
 	return v.conn.WriteJSONWithin(protocol.MsgInputEvent, ev, inputWriteTimeout)
+}
+
+// SendClipboard forwards copied text to the host.
+func (v *Viewer) SendClipboard(text string) error {
+	if text == "" {
+		return nil
+	}
+	select {
+	case <-v.done:
+		return ErrNotConnected
+	default:
+	}
+	return v.conn.WriteJSONWithin(protocol.MsgClipboard, protocol.Clipboard{Text: text}, inputWriteTimeout)
 }
 
 // Close ends the session.
@@ -260,11 +278,20 @@ func (v *Viewer) readLoop() {
 				continue
 			}
 			v.onFrame(hdr, data)
+		case protocol.MsgClipboard:
+			var cb protocol.Clipboard
+			if protocol.DecodeJSON(f.Payload, &cb) != nil || cb.Text == "" {
+				continue
+			}
+			if v.onClipboard != nil {
+				v.onClipboard(cb.Text)
+			}
 		case protocol.MsgDisconnect:
 			v.end("host disconnected")
 			return
 		default:
-			// Video/input/clipboard arrive here from M3 onwards.
+			// Unknown message types are ignored so a newer peer cannot break an
+			// older one.
 		}
 	}
 }

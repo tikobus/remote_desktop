@@ -218,6 +218,16 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
           <span style={s.val}>{connected ? addr : '—'}</span>
         </div>
         <div style={s.row}>
+          <span style={s.key}>剪贴板</span>
+          <span style={s.val}>
+            {status?.clipboardAvailable === false
+              ? '不支持'
+              : status?.clipboardEnabled
+                ? `同步中 · ${status?.clipboardSynced ?? 0} 次`
+                : '已关闭'}
+          </span>
+        </div>
+        <div style={s.row}>
           <span style={s.key}>往返延迟</span>
           <span style={s.val}>{connected ? `${status?.viewerLatencyMs ?? 0} ms` : '—'}</span>
         </div>

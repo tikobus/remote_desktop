@@ -100,6 +100,13 @@ type InputEvent struct {
 	Seq     uint64 `json:"seq,omitempty"`
 }
 
+// Clipboard carries text for clipboard sync. A frame with an empty Text is
+// ignored: empty payloads are never interesting and would clear the peer's
+// clipboard for no reason.
+type Clipboard struct {
+	Text string `json:"text"`
+}
+
 // EncodeVideoFrame builds a MsgVideoFrame payload: the header length, the JSON
 // header, then the raw encoded frame. Keeping the JPEG outside the JSON avoids
 // base64 and its 33% size penalty.

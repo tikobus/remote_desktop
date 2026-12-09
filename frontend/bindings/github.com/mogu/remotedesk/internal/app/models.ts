@@ -92,6 +92,13 @@ export interface Status {
     "inputAvailable": boolean;
 
     /**
+     * Clipboard sync state for this machine.
+     */
+    "clipboardAvailable": boolean;
+    "clipboardEnabled": boolean;
+    "clipboardSynced": number;
+
+    /**
      * TLS identity used to pin this device.
      */
     "localFingerprint": string;

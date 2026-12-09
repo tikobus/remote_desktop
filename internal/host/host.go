@@ -40,6 +40,9 @@ type Options struct {
 	Approve func(session.HandshakeResult) bool
 	// Injector applies remote input events locally. Nil disables remote control.
 	Injector input.Injector
+	// OnClipboard is called with text a viewer copied. It runs on that viewer's
+	// read goroutine, so it must not block for long.
+	OnClipboard func(text string)
 	// OnSessionChange reports how many viewers are connected after every
 	// connect/disconnect. The service uses it to start streaming on demand.
 	OnSessionChange func(active int)
@@ -150,6 +153,27 @@ func (h *Host) BroadcastVideo(hdr protocol.VideoFrameHeader, jpeg []byte) {
 
 	for _, c := range clients {
 		c.sendVideo(frame)
+	}
+}
+
+// BroadcastClipboard sends text to every viewer. Clipboard messages are small
+// and rare, so they are written inline with a short deadline instead of going
+// through the video queue (where a frame drop would lose the text entirely).
+func (h *Host) BroadcastClipboard(text string) {
+	if text == "" {
+		return
+	}
+	h.mu.Lock()
+	conns := make([]*transport.Conn, 0, len(h.clients))
+	for _, c := range h.clients {
+		conns = append(conns, c.conn)
+	}
+	h.mu.Unlock()
+
+	for _, c := range conns {
+		if err := c.WriteJSONWithin(protocol.MsgClipboard, protocol.Clipboard{Text: text}, clipboardWriteTimeout); err != nil {
+			log.Printf("host: send clipboard: %v", err)
+		}
 	}
 }
 
@@ -281,6 +305,23 @@ func (h *Host) handleInput(payload []byte) {
 	}
 }
 
+// handleClipboard applies text a viewer copied. Clipboard sync is opt-out, so
+// it is gated by the same switch as input: a machine that refuses to be driven
+// should not accept a clipboard either.
+func (h *Host) handleClipboard(payload []byte) {
+	var cb protocol.Clipboard
+	if err := protocol.DecodeJSON(payload, &cb); err != nil {
+		log.Printf("host: bad clipboard message: %v", err)
+		return
+	}
+	if cb.Text == "" || !h.inputEnabled.Load() {
+		return
+	}
+	if h.opts.OnClipboard != nil {
+		h.opts.OnClipboard(cb.Text)
+	}
+}
+
 func (h *Host) notifySessionChange(active int) {
 	if h.opts.OnSessionChange != nil {
 		h.opts.OnSessionChange(active)
@@ -307,6 +348,8 @@ func (h *Host) readLoop(c *transport.Conn) {
 			// Nothing to do yet.
 		case protocol.MsgInputEvent:
 			h.handleInput(f.Payload)
+		case protocol.MsgClipboard:
+			h.handleClipboard(f.Payload)
 		case protocol.MsgVideoFrame:
 			// The host never receives video.
 		case protocol.MsgDisconnect:

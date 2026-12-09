@@ -17,6 +17,10 @@ const videoQueueDepth = 1
 // when a write takes longer than this.
 const videoWriteTimeout = 5 * time.Second
 
+// clipboardWriteTimeout bounds a clipboard write. It is shorter than the video
+// timeout: losing a paste is cheap, holding the shared write lock is not.
+const clipboardWriteTimeout = 2 * time.Second
+
 // client is one authenticated viewer connection.
 type client struct {
 	id   string

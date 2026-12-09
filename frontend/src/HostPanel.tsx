@@ -59,6 +59,15 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
     }
   }, [status?.inputEnabled, onChange])
 
+  const toggleClipboard = useCallback(async () => {
+    try {
+      await Service.SetClipboardEnabled(!(status?.clipboardEnabled ?? true))
+      onChange()
+    } catch (e) {
+      setError(String(e))
+    }
+  }, [status?.clipboardEnabled, onChange])
+
   const copyFingerprint = useCallback(() => {
     const fp = status?.localFingerprint
     if (!fp) return
@@ -130,6 +139,18 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
             </span>
           </div>
           <div style={s.row}>
+            <span style={s.key}>剪贴板同步</span>
+            <span style={s.val}>
+              {status?.clipboardAvailable === false ? (
+                <Pill tone="off">本平台不支持</Pill>
+              ) : status?.clipboardEnabled ? (
+                <Pill tone="on">已开启</Pill>
+              ) : (
+                <Pill tone="warn">已关闭</Pill>
+              )}
+            </span>
+          </div>
+          <div style={s.row}>
             <span style={s.key}>控制端填写</span>
             <span style={s.val}>
               {lanIPs.length > 0 ? `${lanIPs[0]}:${port}` : '—'}
@@ -148,6 +169,19 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
         </div>
         <div style={s.hint}>
           关掉后画面照常传输，但本机不再接受对端的键鼠事件。适合"给对方看，不让他动"的场景。
+        </div>
+
+        <div style={s.controls}>
+          <button
+            style={status?.clipboardEnabled ? s.btnOff : s.btn}
+            onClick={() => void toggleClipboard()}
+            disabled={status?.clipboardAvailable === false}
+          >
+            {status?.clipboardEnabled ? '暂停剪贴板同步' : '开启剪贴板同步'}
+          </button>
+        </div>
+        <div style={s.hint}>
+          文本双向同步（先复制即生效）。连接建立前剪贴板里已有的内容不会被推过去；图片、文件不在同步范围内。
         </div>
 
         {running && status?.pairingCode && (

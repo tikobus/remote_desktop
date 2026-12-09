@@ -3,8 +3,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
+	"net"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,8 +16,12 @@ import (
 	"github.com/mogu/remotedesk/internal/capture"
 	"github.com/mogu/remotedesk/internal/config"
 	"github.com/mogu/remotedesk/internal/encode"
+	"github.com/mogu/remotedesk/internal/host"
 	"github.com/mogu/remotedesk/internal/preview"
+	"github.com/mogu/remotedesk/internal/protocol"
 	"github.com/mogu/remotedesk/internal/session"
+	"github.com/mogu/remotedesk/internal/transport"
+	"github.com/mogu/remotedesk/internal/viewer"
 )
 
 // Version is the application version, kept in sync with build/config.yml.
@@ -31,6 +39,20 @@ type Status struct {
 	CaptureAvailable bool           `json:"captureAvailable"`
 	CaptureError     string         `json:"captureError"`
 	PreviewURL       string         `json:"previewUrl"`
+
+	// Host role (this machine being controlled).
+	HostRunning bool   `json:"hostRunning"`
+	HostAddr    string `json:"hostAddr"`
+	PairingCode string `json:"pairingCode"`
+
+	// TLS identity used to pin this device.
+	LocalFingerprint string `json:"localFingerprint"`
+
+	// Viewer role (this machine controlling another).
+	ViewerConnected bool   `json:"viewerConnected"`
+	ViewerPeer      string `json:"viewerPeer"`
+	ViewerName      string `json:"viewerName"`
+	ViewerLatencyMS int64  `json:"viewerLatencyMs"`
 }
 
 // PreviewOptions configures the local capture/encode loop.
@@ -94,6 +116,21 @@ type Service struct {
 	pvCancel context.CancelFunc
 	pvDone   chan struct{}
 	pvStats  PreviewStats
+
+	// certDir overrides where the TLS identity lives; empty means the user
+	// config dir. Tests point it at a temp dir.
+	certDir string
+
+	// TLS identity, created lazily so read-only UI paths stay side-effect free.
+	identOnce sync.Once
+	ident     *transport.Identity
+	identErr  error
+
+	hostMu sync.Mutex
+	host   *host.Host
+
+	vwMu   sync.Mutex
+	viewer *viewer.Viewer
 }
 
 // NewService constructs the Wails service. Passing a nil hub creates a private
@@ -137,7 +174,7 @@ func (s *Service) Status() Status {
 		}
 		errMsg += "media server: " + s.mediaErr.Error()
 	}
-	return Status{
+	st := Status{
 		Version:          Version,
 		Platform:         runtime.GOOS + "/" + runtime.GOARCH,
 		Config:           cfg,
@@ -145,7 +182,214 @@ func (s *Service) Status() Status {
 		CaptureAvailable: c != nil,
 		CaptureError:     errMsg,
 		PreviewURL:       s.PreviewURL(),
+		PairingCode:      cfg.PairingCode,
 	}
+
+	s.hostMu.Lock()
+	if h := s.host; h != nil {
+		st.HostRunning = true
+		st.HostAddr = h.Addr().String()
+	}
+	s.hostMu.Unlock()
+	if ident, err := s.identity(); err == nil {
+		st.LocalFingerprint = ident.Fingerprint
+	}
+
+	s.vwMu.Lock()
+	if v := s.viewer; v != nil {
+		st.ViewerConnected = true
+		st.ViewerPeer = v.PeerName()
+		st.ViewerName = v.PeerName()
+		st.ViewerLatencyMS = v.Latency().Milliseconds()
+	}
+	s.vwMu.Unlock()
+	return st
+}
+
+// LANAddresses lists this machine's non-loopback IPv4 addresses, so the host
+// page can tell the user what to type on the viewer side.
+func (s *Service) LANAddresses() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipnet.IP.To4()
+			if ip4 == nil {
+				continue
+			}
+			out = append(out, ip4.String())
+		}
+	}
+	return out
+}
+
+// identity lazily loads (or creates) the persistent TLS identity.
+func (s *Service) identity() (*transport.Identity, error) {
+	s.identOnce.Do(func() {
+		dir := s.certDir
+		if dir == "" {
+			var err error
+			dir, err = transport.DefaultCertDir()
+			if err != nil {
+				s.identErr = err
+				return
+			}
+		}
+		s.ident, s.identErr = transport.LoadOrCreateIdentity(dir)
+	})
+	return s.ident, s.identErr
+}
+
+// StartHost starts listening for viewers and returns the pairing code.
+func (s *Service) StartHost(port int) (string, error) {
+	s.hostMu.Lock()
+	defer s.hostMu.Unlock()
+	if s.host != nil {
+		return s.GetPairingCode(), nil
+	}
+	ident, err := s.identity()
+	if err != nil {
+		return "", err
+	}
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	if port < 0 || port > 65535 {
+		port = cfg.Port
+	}
+	if port < 0 || port > 65535 {
+		port = 5900
+	}
+
+	code, err := s.newPairingCode(6)
+	if err != nil {
+		return "", err
+	}
+
+	caps := protocol.CapVideo | protocol.CapMultiMon
+	h, err := host.Start(host.Options{
+		Version:      Version,
+		DeviceName:   cfg.DeviceName,
+		Platform:     runtime.GOOS + "/" + runtime.GOARCH,
+		Capabilities: caps,
+		Addr:         fmt.Sprintf("%s:%d", cfg.ListenAddr, port),
+		Code:         code,
+		Identity:     ident,
+		Manager:      s.mgr,
+	})
+	if err != nil {
+		return "", err
+	}
+	s.host = h
+	log.Printf("host: listening on %s (fingerprint %s)", h.Addr(), transport.FormatFingerprint(ident.Fingerprint))
+	return code, nil
+}
+
+// StopHost stops listening and drops all sessions.
+func (s *Service) StopHost() error {
+	s.hostMu.Lock()
+	h := s.host
+	s.host = nil
+	s.hostMu.Unlock()
+	if h == nil {
+		return nil
+	}
+	return h.Close()
+}
+
+// GetPairingCode returns the current pairing code, if any.
+func (s *Service) GetPairingCode() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.PairingCode
+}
+
+// Connect dials a host as the viewer role. addr is "host:port" or a bare host,
+// in which case the configured port is used.
+func (s *Service) Connect(addr, code string) error {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return errors.New("app: host address is required")
+	}
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr = fmt.Sprintf("%s:%d", addr, cfg.Port)
+	}
+
+	// The dial can take seconds, so it happens without the lock: the UI polls
+	// Status() every second and must stay responsive while connecting.
+	s.vwMu.Lock()
+	busy := s.viewer != nil
+	s.vwMu.Unlock()
+	if busy {
+		return errors.New("app: already connected")
+	}
+
+	v, err := viewer.Connect(viewer.Options{
+		Version:           Version,
+		DeviceName:        cfg.DeviceName,
+		Platform:          runtime.GOOS + "/" + runtime.GOARCH,
+		Capabilities:      protocol.CapVideo | protocol.CapInput,
+		Addr:              addr,
+		Code:              strings.TrimSpace(code),
+		ExpectFingerprint: "", // TOFU: adopted on first contact
+		Manager:           s.mgr,
+	})
+	if err != nil {
+		return err
+	}
+
+	s.vwMu.Lock()
+	if s.viewer != nil {
+		s.vwMu.Unlock()
+		_ = v.Close()
+		return errors.New("app: already connected")
+	}
+	s.viewer = v
+	s.vwMu.Unlock()
+
+	log.Printf("viewer: connected to %s (%s)", addr, v.PeerName())
+	return nil
+}
+
+// Disconnect ends the viewer session.
+func (s *Service) Disconnect() error {
+	s.vwMu.Lock()
+	v := s.viewer
+	s.viewer = nil
+	s.vwMu.Unlock()
+	if v == nil {
+		return nil
+	}
+	return v.Close()
+}
+
+// newPairingCode generates and stores a fresh code.
+func (s *Service) newPairingCode(digits int) (string, error) {
+	code, err := auth.GenerateCode(digits)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	s.cfg.PairingCode = code
+	s.mu.Unlock()
+	return code, nil
 }
 
 // GetConfig returns the current configuration.
@@ -174,13 +418,16 @@ func (s *Service) GeneratePairingCode(digits int) (string, error) {
 	if digits == 0 {
 		digits = 6
 	}
-	code, err := auth.GenerateCode(digits)
+	code, err := s.newPairingCode(digits)
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	s.cfg.PairingCode = code
-	s.mu.Unlock()
+	// Keep a running host in sync, otherwise the new code would be rejected.
+	s.hostMu.Lock()
+	if h := s.host; h != nil {
+		h.SetCode(code)
+	}
+	s.hostMu.Unlock()
 	return code, nil
 }
 
@@ -351,6 +598,8 @@ func (s *Service) updateStats(fn func(*PreviewStats)) {
 
 // ServiceShutdown implements application.ServiceShutdown.
 func (s *Service) ServiceShutdown() error {
+	_ = s.Disconnect()
+	_ = s.StopHost()
 	s.stopPreview()
 	if s.capturer != nil {
 		_ = s.capturer.Close()

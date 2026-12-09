@@ -1,0 +1,227 @@
+// Package viewer runs the "控制端" role: it dials a host, authenticates, and
+// keeps the session alive while measuring round-trip latency.
+package viewer
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mogu/remotedesk/internal/protocol"
+	"github.com/mogu/remotedesk/internal/session"
+	"github.com/mogu/remotedesk/internal/transport"
+)
+
+// Defaults for the dial and keepalive behaviour.
+const (
+	DialTimeout      = 8 * time.Second
+	PingInterval     = 2 * time.Second
+	IdleTimeout      = 10 * time.Second
+	connectRetryWait = 200 * time.Millisecond
+)
+
+// Options configures a connection attempt.
+type Options struct {
+	Version      string
+	DeviceName   string
+	Platform     string
+	Capabilities uint32
+	// Addr is the host address, e.g. "192.168.1.20:5900".
+	Addr string
+	// Code is the pairing code shown on the host.
+	Code string
+	// ExpectFingerprint pins the host certificate. Empty means first contact:
+	// the observed fingerprint is reported in Viewer.Fingerprint.
+	ExpectFingerprint string
+	Manager           *session.Manager
+}
+
+// Viewer is an established, authenticated session.
+type Viewer struct {
+	conn        *transport.Conn
+	id          string
+	fingerprint string
+	addr        string
+	peerName    string
+	manager     *session.Manager
+
+	latencyNS atomic.Int64
+	seq       atomic.Uint64
+
+	done    chan struct{}
+	endOnce sync.Once
+	wg      sync.WaitGroup
+}
+
+// Connect dials, authenticates and starts the keepalive loop. It returns once
+// the session is active.
+func Connect(opts Options) (*Viewer, error) {
+	if opts.Manager == nil {
+		opts.Manager = session.NewManager()
+	}
+	conn, fingerprint, err := dialWithRetry(opts.Addr, opts.ExpectFingerprint)
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := session.ViewerHandshake(conn, session.ViewerOptions{
+		Version:      opts.Version,
+		DeviceName:   opts.DeviceName,
+		Platform:     opts.Platform,
+		Capabilities: opts.Capabilities,
+		Code:         opts.Code,
+	})
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	res.Fingerprint = fingerprint
+
+	v := &Viewer{
+		conn:        conn,
+		id:          newID(),
+		fingerprint: fingerprint,
+		addr:        opts.Addr,
+		peerName:    res.PeerName,
+		manager:     opts.Manager,
+		done:        make(chan struct{}),
+	}
+	opts.Manager.Add(session.Info{
+		ID:           v.id,
+		Role:         session.RoleViewer,
+		State:        session.StateActive,
+		Peer:         opts.Addr,
+		PeerName:     res.PeerName,
+		PeerPlatform: res.PeerPlatform,
+		Fingerprint:  fingerprint,
+		StartedAt:    time.Now(),
+	})
+
+	v.wg.Add(2)
+	go v.readLoop()
+	go v.pingLoop()
+	return v, nil
+}
+
+func dialWithRetry(addr, expect string) (*transport.Conn, string, error) {
+	deadline := time.Now().Add(DialTimeout)
+	var lastErr error
+	for {
+		conn, fp, err := transport.Dial(addr, DialTimeout, expect)
+		if err == nil {
+			return conn, fp, nil
+		}
+		lastErr = err
+		if time.Now().After(deadline) {
+			return nil, "", lastErr
+		}
+		time.Sleep(connectRetryWait)
+	}
+}
+
+// ID is the session identifier.
+func (v *Viewer) ID() string { return v.id }
+
+// Fingerprint is the host's observed certificate fingerprint.
+func (v *Viewer) Fingerprint() string { return v.fingerprint }
+
+// PeerName is the host's advertised device name.
+func (v *Viewer) PeerName() string { return v.peerName }
+
+// Latency is the most recent round-trip time.
+func (v *Viewer) Latency() time.Duration { return time.Duration(v.latencyNS.Load()) }
+
+// Conn exposes the framed connection so M3/M4 can add video and input streams.
+func (v *Viewer) Conn() *transport.Conn { return v.conn }
+
+// Close ends the session.
+func (v *Viewer) Close() error {
+	_ = v.conn.WriteJSON(protocol.MsgDisconnect, protocol.Disconnect{Reason: "viewer closed"})
+	v.end("closed")
+	v.wg.Wait()
+	return nil
+}
+
+// end tears the session down exactly once, whichever side noticed first. It is
+// called from Close and from the read loop, so a host that goes away also
+// clears the session entry in the UI.
+func (v *Viewer) end(reason string) {
+	v.endOnce.Do(func() {
+		close(v.done)
+		_ = v.conn.Close()
+		v.manager.Remove(v.id)
+		log.Printf("viewer: session %s ended (%s)", v.id, reason)
+	})
+}
+
+func (v *Viewer) pingLoop() {
+	defer v.wg.Done()
+	ticker := time.NewTicker(PingInterval)
+	defer ticker.Stop()
+	for {
+		seq := v.seq.Add(1)
+		if err := v.conn.WriteJSON(protocol.MsgPing, protocol.Ping{
+			Seq:         seq,
+			TimestampNS: time.Now().UnixNano(),
+		}); err != nil {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-v.done:
+			return
+		}
+	}
+}
+
+func (v *Viewer) readLoop() {
+	defer v.wg.Done()
+	defer v.end("connection lost")
+	for {
+		_ = v.conn.SetReadDeadline(time.Now().Add(session.HandshakeTimeout * 6))
+		f, err := v.conn.ReadFrame()
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				log.Printf("viewer: read: %v", err)
+			}
+			return
+		}
+		switch f.Type {
+		case protocol.MsgPong:
+			var p protocol.Pong
+			if protocol.DecodeJSON(f.Payload, &p) == nil && p.TimestampNS > 0 {
+				rtt := time.Since(time.Unix(0, p.TimestampNS))
+				if rtt > 0 && rtt < IdleTimeout {
+					v.latencyNS.Store(int64(rtt))
+					v.manager.Update(v.id, func(info *session.Info) {
+						info.LatencyMS = rtt.Milliseconds()
+					})
+				}
+			}
+		case protocol.MsgPing:
+			var p protocol.Ping
+			if protocol.DecodeJSON(f.Payload, &p) == nil {
+				_ = v.conn.WriteJSON(protocol.MsgPong, protocol.Pong{Seq: p.Seq, TimestampNS: p.TimestampNS})
+			}
+		case protocol.MsgDisconnect:
+			v.end("host disconnected")
+			return
+		default:
+			// Video/input/clipboard arrive here from M3 onwards.
+		}
+	}
+}
+
+func newID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "v-unknown"
+	}
+	return hex.EncodeToString(b[:])
+}

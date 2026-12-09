@@ -22,6 +22,21 @@ import * as config$0 from "../config/models.js";
 import * as $models from "./models.js";
 
 /**
+ * Connect dials a host as the viewer role. addr is "host:port" or a bare host,
+ * in which case the configured port is used.
+ */
+export function Connect(addr: string, code: string): $CancellablePromise<void> {
+    return $Call.ByID(2630007637, addr, code);
+}
+
+/**
+ * Disconnect ends the viewer session.
+ */
+export function Disconnect(): $CancellablePromise<void> {
+    return $Call.ByID(2873479351);
+}
+
+/**
  * GeneratePairingCode creates a fresh numeric pairing code and stores it.
  */
 export function GeneratePairingCode(digits: number): $CancellablePromise<string> {
@@ -33,6 +48,21 @@ export function GeneratePairingCode(digits: number): $CancellablePromise<string>
  */
 export function GetConfig(): $CancellablePromise<config$0.Config> {
     return $Call.ByID(3331761393);
+}
+
+/**
+ * GetPairingCode returns the current pairing code, if any.
+ */
+export function GetPairingCode(): $CancellablePromise<string> {
+    return $Call.ByID(567278932);
+}
+
+/**
+ * LANAddresses lists this machine's non-loopback IPv4 addresses, so the host
+ * page can tell the user what to type on the viewer side.
+ */
+export function LANAddresses(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(1584970080);
 }
 
 /**
@@ -65,6 +95,13 @@ export function SetConfig(c: config$0.Config): $CancellablePromise<void> {
 }
 
 /**
+ * StartHost starts listening for viewers and returns the pairing code.
+ */
+export function StartHost(port: number): $CancellablePromise<string> {
+    return $Call.ByID(2698350589, port);
+}
+
+/**
  * StartPreview begins capturing, encoding and publishing frames.
  */
 export function StartPreview(opts: $models.PreviewOptions): $CancellablePromise<void> {
@@ -76,6 +113,13 @@ export function StartPreview(opts: $models.PreviewOptions): $CancellablePromise<
  */
 export function Status(): $CancellablePromise<$models.Status> {
     return $Call.ByID(1195515939);
+}
+
+/**
+ * StopHost stops listening and drops all sessions.
+ */
+export function StopHost(): $CancellablePromise<void> {
+    return $Call.ByID(2489722427);
 }
 
 /**

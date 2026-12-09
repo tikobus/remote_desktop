@@ -56,4 +56,24 @@ export interface Status {
     "captureAvailable": boolean;
     "captureError": string;
     "previewUrl": string;
+
+    /**
+     * Host role (this machine being controlled).
+     */
+    "hostRunning": boolean;
+    "hostAddr": string;
+    "pairingCode": string;
+
+    /**
+     * TLS identity used to pin this device.
+     */
+    "localFingerprint": string;
+
+    /**
+     * Viewer role (this machine controlling another).
+     */
+    "viewerConnected": boolean;
+    "viewerPeer": string;
+    "viewerName": string;
+    "viewerLatencyMs": number;
 }

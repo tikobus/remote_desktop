@@ -1,0 +1,234 @@
+// Package host runs the "被控端" role: it listens for viewers, authenticates
+// them and keeps the session alive until the viewer leaves or the host stops.
+package host
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/mogu/remotedesk/internal/protocol"
+	"github.com/mogu/remotedesk/internal/session"
+	"github.com/mogu/remotedesk/internal/transport"
+)
+
+// idleTimeout drops a peer that stops sending keepalives.
+const idleTimeout = 90 * time.Second
+
+// Options configures the listener.
+type Options struct {
+	Version      string
+	DeviceName   string
+	Platform     string
+	Capabilities uint32
+	// Addr is the bind address, e.g. "0.0.0.0:5900".
+	Addr string
+	// Code is the pairing code viewers must present. An empty code refuses
+	// every connection.
+	Code     string
+	Identity *transport.Identity
+	Manager  *session.Manager
+	// Approve, when set, is consulted after the code matched.
+	Approve func(session.HandshakeResult) bool
+}
+
+// Host is a running listener.
+type Host struct {
+	opts   Options
+	srv    *transport.Server
+	mu     sync.Mutex
+	conns  map[string]*transport.Conn
+	done   chan struct{}
+	closed bool
+	wg     sync.WaitGroup
+}
+
+// Start binds the listener and begins accepting viewers.
+func Start(opts Options) (*Host, error) {
+	if opts.Manager == nil {
+		opts.Manager = session.NewManager()
+	}
+	srv, err := transport.Listen(opts.Addr, opts.Identity)
+	if err != nil {
+		return nil, err
+	}
+	h := &Host{
+		opts:  opts,
+		srv:   srv,
+		conns: make(map[string]*transport.Conn),
+		done:  make(chan struct{}),
+	}
+	h.wg.Add(1)
+	go h.acceptLoop()
+	return h, nil
+}
+
+// Addr is the bound address (useful when the port was 0).
+func (h *Host) Addr() net.Addr { return h.srv.Addr() }
+
+// Fingerprint is this host's certificate fingerprint.
+func (h *Host) Fingerprint() string { return h.opts.Identity.Fingerprint }
+
+// SetCode rotates the pairing code for subsequent connections.
+func (h *Host) SetCode(code string) {
+	h.mu.Lock()
+	h.opts.Code = code
+	h.mu.Unlock()
+}
+
+// Close stops the listener and drops every session.
+func (h *Host) Close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	conns := make([]*transport.Conn, 0, len(h.conns))
+	for _, c := range h.conns {
+		conns = append(conns, c)
+	}
+	h.mu.Unlock()
+
+	close(h.done)
+	err := h.srv.Close()
+	for _, c := range conns {
+		_ = c.WriteJSON(protocol.MsgDisconnect, protocol.Disconnect{Reason: "host stopped"})
+		_ = c.Close()
+	}
+	h.wg.Wait()
+	return err
+}
+
+func (h *Host) acceptLoop() {
+	defer h.wg.Done()
+	var backoff time.Duration
+	for {
+		c, err := h.srv.Accept()
+		if err != nil {
+			select {
+			case <-h.done:
+				return
+			default:
+			}
+			// Transient failures such as EMFILE: back off instead of spinning.
+			if backoff == 0 {
+				backoff = 10 * time.Millisecond
+			} else if backoff < time.Second {
+				backoff *= 2
+			}
+			log.Printf("host: accept: %v (retrying in %s)", err, backoff)
+			select {
+			case <-time.After(backoff):
+			case <-h.done:
+				return
+			}
+			continue
+		}
+		backoff = 0
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			h.serve(c)
+		}()
+	}
+}
+
+func (h *Host) serve(c *transport.Conn) {
+	peer := c.RemoteAddr().String()
+
+	h.mu.Lock()
+	code := h.opts.Code
+	h.mu.Unlock()
+
+	hres, err := session.HostHandshake(c, session.HostOptions{
+		Version:      h.opts.Version,
+		DeviceName:   h.opts.DeviceName,
+		Platform:     h.opts.Platform,
+		Capabilities: h.opts.Capabilities,
+		Code:         code,
+		Approve:      h.opts.Approve,
+	})
+	if err != nil {
+		log.Printf("host: handshake with %s failed: %v", peer, err)
+		_ = c.Close()
+		return
+	}
+
+	id := newID()
+	info := session.Info{
+		ID:           id,
+		Role:         session.RoleHost,
+		State:        session.StateActive,
+		Peer:         peer,
+		PeerName:     hres.PeerName,
+		PeerPlatform: hres.PeerPlatform,
+		Fingerprint:  hres.Fingerprint,
+		StartedAt:    time.Now(),
+	}
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = c.Close()
+		return
+	}
+	h.conns[id] = c
+	h.mu.Unlock()
+	h.opts.Manager.Add(info)
+	log.Printf("host: session %s established with %s (%s)", id, peer, hres.PeerName)
+
+	// TODO(M3/M4): dispatch MsgVideoFrame and MsgInputEvent here.
+	h.readLoop(c)
+
+	h.mu.Lock()
+	delete(h.conns, id)
+	h.mu.Unlock()
+	h.opts.Manager.Remove(id)
+	_ = c.Close()
+	log.Printf("host: session %s closed", id)
+}
+
+func (h *Host) readLoop(c *transport.Conn) {
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(idleTimeout))
+		f, err := c.ReadFrame()
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !isClosedErr(err) {
+				log.Printf("host: read: %v", err)
+			}
+			return
+		}
+		switch f.Type {
+		case protocol.MsgPing:
+			var p protocol.Ping
+			if protocol.DecodeJSON(f.Payload, &p) == nil {
+				_ = c.WriteJSON(protocol.MsgPong, protocol.Pong{Seq: p.Seq, TimestampNS: p.TimestampNS})
+			}
+		case protocol.MsgPong, protocol.MsgCapabilities:
+			// Nothing to do yet.
+		case protocol.MsgDisconnect:
+			return
+		default:
+			// Video/input/clipboard land here until M3/M4.
+		}
+	}
+}
+
+func isClosedErr(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+func newID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("s-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}

@@ -10,7 +10,11 @@ export interface Info {
     "state": State;
     "peer": string;
     "peerName": string;
+    "peerPlatform": string;
+    "fingerprint": string;
+    "latencyMs": number;
     "startedAt": string;
+    "error"?: string;
 }
 
 /**

@@ -41,6 +41,23 @@ type AuthResult struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Ping is a keepalive carrying the sender's clock so the peer can measure RTT.
+type Ping struct {
+	Seq         uint64 `json:"seq"`
+	TimestampNS int64  `json:"timestampNs"`
+}
+
+// Pong echoes the Ping it answers unchanged.
+type Pong struct {
+	Seq         uint64 `json:"seq"`
+	TimestampNS int64  `json:"timestampNs"`
+}
+
+// Disconnect tells the peer why a session ends.
+type Disconnect struct {
+	Reason string `json:"reason,omitempty"`
+}
+
 // VideoFrameHeader precedes raw encoded frame bytes in a MsgVideoFrame payload.
 // Layout: [header JSON length u32][header JSON][encoded bytes].
 type VideoFrameHeader struct {

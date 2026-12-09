@@ -47,12 +47,16 @@ func (s State) String() string {
 
 // Info is a snapshot of a session for the UI.
 type Info struct {
-	ID        string    `json:"id"`
-	Role      Role      `json:"role"`
-	State     State     `json:"state"`
-	Peer      string    `json:"peer"`
-	PeerName  string    `json:"peerName"`
-	StartedAt time.Time `json:"startedAt"`
+	ID           string    `json:"id"`
+	Role         Role      `json:"role"`
+	State        State     `json:"state"`
+	Peer         string    `json:"peer"`
+	PeerName     string    `json:"peerName"`
+	PeerPlatform string    `json:"peerPlatform"`
+	Fingerprint  string    `json:"fingerprint"`
+	LatencyMS    int64     `json:"latencyMs"`
+	StartedAt    time.Time `json:"startedAt"`
+	Error        string    `json:"error,omitempty"`
 }
 
 // Manager tracks active sessions. It is safe for concurrent use.
@@ -87,6 +91,17 @@ func (m *Manager) Remove(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.sessions, id)
+}
+
+// Get returns a copy of one session.
+func (m *Manager) Get(id string) (Info, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	info, ok := m.sessions[id]
+	if !ok {
+		return Info{}, false
+	}
+	return *info, true
 }
 
 // List returns a snapshot of all sessions.

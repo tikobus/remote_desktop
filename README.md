@@ -2,7 +2,7 @@
 
 局域网远程桌面控制软件。同一程序同时具备 **被控端（Host / 服务端）** 与 **控制端（Viewer / 客户端）** 能力。
 
-- **平台优先级**：Windows 优先（v1），macOS / Linux 后续。
+- **支持平台**：**仅 Windows**（控制端与被控端都是 Windows 程序）。macOS / Linux 当前不计划，macOS 仅作为开发/交叉编译主机。
 - **GUI**：Wails v3（v3.1.0）+ React + TypeScript。
 - **传输**：局域网 TCP + 长度前缀帧；M2 接入 TLS 1.3。
 - **编码**：M1 先用 JPEG/WebP，后续 H.264 硬件编码。
@@ -82,13 +82,12 @@ git push origin v0.1.0
 | --- | --- |
 | Windows x64 | `RemoteDesk-windows-amd64.exe` |
 | Windows ARM64 | `RemoteDesk-windows-arm64.exe` |
-| macOS Apple Silicon（预览） | `RemoteDesk-macos-arm64.zip` |
 | 校验 | `SHA256SUMS.txt` |
 
 ## 持续集成
 
 - `.github/workflows/ci.yml`：push/PR 时跑 `go vet`、竞态单测、前端构建与 Windows 交叉编译校验。
-- `.github/workflows/release.yml`：tag `v*` 或手动触发，构建多平台产物并发布 Release。
+- `.github/workflows/release.yml`：tag `v*` 或手动触发，构建 Windows x64/ARM64 产物并发布 Release。
 
 CI 关键点：Windows 目标代码为纯 Go，`CGO_ENABLED=0` 即可在 Ubuntu runner 上交叉编译；Wails CLI 也以 `CGO_ENABLED=0` 安装，无需 GTK/WebKit 依赖。
 
@@ -101,4 +100,4 @@ go test ./internal/...
 ## 说明
 
 - `go build ./...` 会尝试编译 `build/ios` 等平台辅助包而报错，这是模板目录所致；请使用 `wails3 task build` 或 `go build .`。
-- 真正的屏幕采集与输入注入需在 Windows 上运行验证；macOS 上相关实现为占位（返回 `ErrUnsupported`）。
+- 所有功能（屏幕采集、输入注入、剪贴板）**只在 Windows 上实现与验证**；非 Windows 平台仅保留可编译占位（返回 `ErrUnsupported`），方便在 macOS 上开发 UI 与协议层。

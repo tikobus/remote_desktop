@@ -73,52 +73,9 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  macos:
-    name: macOS arm64 (preview)
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Wails v3 CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci --no-audit --no-fund
-
-      - name: Build & package .app
-        run: wails3 task package GOOS=darwin ARCH=arm64
-
-      - name: Zip .app bundle
-        run: |
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent bin/remotedesk.app dist/RemoteDesk-macos-arm64.zip
-          ls -lh dist
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-arm64
-          path: dist/*
-          if-no-files-found: error
-
   release:
     name: Publish GitHub Release
-    needs: [windows, macos]
+    needs: [windows]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -164,15 +121,13 @@ jobs:
             | --- | --- |
             | Windows x64 | `RemoteDesk-windows-amd64.exe` |
             | Windows ARM64 | `RemoteDesk-windows-arm64.exe` |
-            | macOS (Apple Silicon, 预览) | `RemoteDesk-macos-arm64.zip` |
 
             校验：`sha256sum -c SHA256SUMS.txt`
 
             ## 说明
 
-            - Windows 版本为免安装单文件，直接运行即可（需 WebView2 运行时，Win10/11 通常已内置）。
-            - macOS 版本为未签名预览包，首次打开需右键 → 打开，或执行
-              `xattr -dr com.apple.quarantine RemoteDesk.app`。
-            - 当前为局域网远程桌面开发预览版，仅支持 Windows 端的屏幕采集与输入注入。
+            - 免安装单文件，直接运行即可（需 WebView2 运行时，Win10/11 通常已内置）。
+            - 同一个程序既可作被控端（Host）也可作控制端（Viewer）。
+            - 当前为局域网远程桌面开发预览版。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

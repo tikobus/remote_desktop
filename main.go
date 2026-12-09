@@ -26,20 +26,12 @@ func main() {
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
-		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
-		},
 	})
 
 	a.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:  "RemoteDesk",
-		Width:  1100,
-		Height: 700,
-		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 50,
-			Backdrop:                application.MacBackdropTranslucent,
-			TitleBar:                application.MacTitleBarHiddenInset,
-		},
+		Title:            "RemoteDesk",
+		Width:            1100,
+		Height:           700,
 		BackgroundColour: application.NewRGB(6, 7, 15),
 		URL:              "/",
 	})

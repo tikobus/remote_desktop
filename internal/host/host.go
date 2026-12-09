@@ -43,6 +43,9 @@ type Options struct {
 	// OnClipboard is called with text a viewer copied. It runs on that viewer's
 	// read goroutine, so it must not block for long.
 	OnClipboard func(text string)
+	// OnSelectMonitor is called when a viewer asks for a different display. The
+	// service restarts capture on it; the host itself cannot switch.
+	OnSelectMonitor func(monitorID int)
 	// OnSessionChange reports how many viewers are connected after every
 	// connect/disconnect. The service uses it to start streaming on demand.
 	OnSessionChange func(active int)
@@ -61,6 +64,10 @@ type Host struct {
 	// inputEnabled is read on every input event, so it is atomic rather than
 	// guarded by mu; the UI toggles it without interrupting the session.
 	inputEnabled atomic.Bool
+
+	// monitors is the display list advertised to viewers. It is guarded by mu
+	// and replayed to every viewer that connects after it was set.
+	monitors []protocol.Monitor
 }
 
 // Start binds the listener and begins accepting viewers.
@@ -177,6 +184,55 @@ func (h *Host) BroadcastClipboard(text string) {
 	}
 }
 
+// SetMonitors records the display list and pushes it to every connected viewer.
+// It is safe to call before the first viewer arrives: the list is replayed on
+// connect.
+func (h *Host) SetMonitors(list []protocol.Monitor) {
+	copied := make([]protocol.Monitor, len(list))
+	copy(copied, list)
+
+	h.mu.Lock()
+	h.monitors = copied
+	conns := make([]*transport.Conn, 0, len(h.clients))
+	for _, c := range h.clients {
+		conns = append(conns, c.conn)
+	}
+	h.mu.Unlock()
+
+	if len(copied) == 0 {
+		return
+	}
+	msg := protocol.Monitors{Items: copied}
+	for _, c := range conns {
+		if err := c.WriteJSONWithin(protocol.MsgMonitors, msg, clipboardWriteTimeout); err != nil {
+			log.Printf("host: send monitors: %v", err)
+		}
+	}
+}
+
+// Monitors returns the last advertised display list.
+func (h *Host) Monitors() []protocol.Monitor {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]protocol.Monitor, len(h.monitors))
+	copy(out, h.monitors)
+	return out
+}
+
+// sendMonitors writes the current display list to one viewer.
+func (h *Host) sendMonitors(c *transport.Conn) {
+	h.mu.Lock()
+	list := make([]protocol.Monitor, len(h.monitors))
+	copy(list, h.monitors)
+	h.mu.Unlock()
+	if len(list) == 0 {
+		return
+	}
+	if err := c.WriteJSONWithin(protocol.MsgMonitors, protocol.Monitors{Items: list}, clipboardWriteTimeout); err != nil {
+		log.Printf("host: send monitors: %v", err)
+	}
+}
+
 func (h *Host) acceptLoop() {
 	defer h.wg.Done()
 	var backoff time.Duration
@@ -255,6 +311,10 @@ func (h *Host) serve(c *transport.Conn) {
 	active := len(h.clients)
 	h.mu.Unlock()
 
+	// The viewer needs the display list before it can offer a picker; sending it
+	// here also covers viewers that connect long after the list was set.
+	h.sendMonitors(c)
+
 	h.opts.Manager.Add(info)
 	log.Printf("host: session %s established with %s (%s)", id, peer, hres.PeerName)
 	h.notifySessionChange(active)
@@ -322,6 +382,23 @@ func (h *Host) handleClipboard(payload []byte) {
 	}
 }
 
+// handleSelectMonitor switches the streamed display. It is gated by the input
+// switch: an owner who froze remote control should not have the picture moved
+// under them either.
+func (h *Host) handleSelectMonitor(payload []byte) {
+	if !h.inputEnabled.Load() {
+		return
+	}
+	var sel protocol.SelectMonitor
+	if err := protocol.DecodeJSON(payload, &sel); err != nil {
+		log.Printf("host: bad select-monitor message: %v", err)
+		return
+	}
+	if h.opts.OnSelectMonitor != nil {
+		h.opts.OnSelectMonitor(sel.MonitorID)
+	}
+}
+
 func (h *Host) notifySessionChange(active int) {
 	if h.opts.OnSessionChange != nil {
 		h.opts.OnSessionChange(active)
@@ -350,12 +427,15 @@ func (h *Host) readLoop(c *transport.Conn) {
 			h.handleInput(f.Payload)
 		case protocol.MsgClipboard:
 			h.handleClipboard(f.Payload)
+		case protocol.MsgSelectMonitor:
+			h.handleSelectMonitor(f.Payload)
 		case protocol.MsgVideoFrame:
 			// The host never receives video.
 		case protocol.MsgDisconnect:
 			return
 		default:
-			// Clipboard and file transfer land here in later milestones.
+			// Unknown message types are ignored so a newer viewer cannot break
+			// an older host.
 		}
 	}
 }

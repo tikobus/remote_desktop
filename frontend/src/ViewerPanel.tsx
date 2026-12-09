@@ -16,6 +16,7 @@ const emptyStats: RemoteStats = {
   lastError: '',
   monitorId: 0,
   decodeTarget: '',
+  monitors: [],
 }
 
 // ViewerPanel is the控制端 role: it dials another RemoteDesk host, then renders
@@ -97,6 +98,20 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
     }
   }, [onChange])
 
+  const monitors = stats.monitors ?? []
+
+  const selectMonitor = useCallback(
+    async (id: number) => {
+      setError('')
+      try {
+        await Service.SelectRemoteMonitor(id)
+      } catch (e) {
+        setError(String(e))
+      }
+    },
+    [],
+  )
+
   const since = stats.lastFrameMs > 0 ? Date.now() - stats.lastFrameMs : -1
   const stalled = connected && (!stats.frames || since > 3000)
   const live = connected && stats.frames > 0
@@ -139,6 +154,32 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
 
         {error && <div style={s.err}>{error}</div>}
         {notice && !error && <div style={s.ok}>{notice}</div>}
+
+        {connected && monitors.length > 1 && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
+            <span style={{ ...s.key, fontSize: 12 }}>显示器</span>
+            {monitors.map((m) => {
+              const active = m.id === stats.monitorId
+              return (
+                <button
+                  key={m.id}
+                  style={{
+                    ...(active ? s.btn : s.btnOff),
+                    padding: '5px 10px',
+                    fontSize: 12,
+                  }}
+                  onClick={() => void selectMonitor(m.id)}
+                  disabled={active}
+                  title={`${m.width}×${m.height} @ (${m.x},${m.y})`}
+                >
+                  {m.name || `显示器 ${m.id}`}
+                  {m.primary ? ' · 主' : ''}
+                  {` ${m.width}×${m.height}`}
+                </button>
+              )
+            })}
+          </div>
+        )}
 
         <div style={{ marginTop: 14 }}>
           {connected && remoteUrl && stats.frames > 0 ? (

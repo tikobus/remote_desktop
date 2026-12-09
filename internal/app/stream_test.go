@@ -19,20 +19,59 @@ import (
 type fakeCapturer struct {
 	w, h int
 	n    int
+	// monitors overrides the advertised list; mon1 is the size of the second
+	// display so a test can tell which one is being captured.
+	monitors []capture.Monitor
+	mu       sync.Mutex
+	lastID   int
 }
 
 func (f *fakeCapturer) Monitors() ([]capture.Monitor, error) {
+	if len(f.monitors) > 0 {
+		return f.monitors, nil
+	}
 	return []capture.Monitor{{ID: 0, Name: "fake", Width: f.w, Height: f.h, Primary: true}}, nil
 }
 
-func (f *fakeCapturer) Capture(int) (*capture.Frame, error) {
+func (f *fakeCapturer) Capture(monitorID int) (*capture.Frame, error) {
+	f.mu.Lock()
 	f.n++
-	img := image.NewRGBA(image.Rect(0, 0, f.w, f.h))
-	c := color.RGBA{R: uint8(f.n * 8), G: 40, B: 90, A: 255}
+	n := f.n
+	f.lastID = monitorID
+	monitors := append([]capture.Monitor(nil), f.monitors...)
+	f.mu.Unlock()
+
+	w, h := f.w, f.h
+	if monitorID >= 0 && len(monitors) > 0 {
+		for _, m := range monitors {
+			if m.ID == monitorID {
+				w, h = m.Width, m.Height
+			}
+		}
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	c := color.RGBA{R: uint8(n * 8), G: 40, B: 90, A: 255}
 	for i := 0; i < len(img.Pix); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
 	}
-	return &capture.Frame{MonitorID: 0, Image: img, TimestampNS: time.Now().UnixNano()}, nil
+	if monitorID < 0 {
+		monitorID = 0
+	}
+	return &capture.Frame{MonitorID: monitorID, Image: img, TimestampNS: time.Now().UnixNano()}, nil
+}
+
+// setMonitors replaces the advertised display list.
+func (f *fakeCapturer) setMonitors(list []capture.Monitor) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.monitors = list
+}
+
+// lastMonitor reports the monitor id of the most recent Capture call.
+func (f *fakeCapturer) lastMonitor() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastID
 }
 
 func (f *fakeCapturer) Close() error { return nil }

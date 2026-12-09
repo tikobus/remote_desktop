@@ -49,6 +49,9 @@ type Options struct {
 	// OnClipboard is called with text the host copied. It runs on the read loop
 	// and must not block.
 	OnClipboard func(text string)
+	// OnMonitors is called with the host's display list on connect and whenever
+	// it changes. It runs on the read loop and must not block.
+	OnMonitors func([]protocol.Monitor)
 }
 
 // Viewer is an established, authenticated session.
@@ -61,6 +64,7 @@ type Viewer struct {
 	manager     *session.Manager
 	onFrame     func(protocol.VideoFrameHeader, []byte)
 	onClipboard func(text string)
+	onMonitors  func([]protocol.Monitor)
 	onClose     func()
 
 	latencyNS atomic.Int64
@@ -104,6 +108,7 @@ func Connect(opts Options) (*Viewer, error) {
 		manager:     opts.Manager,
 		onFrame:     opts.OnFrame,
 		onClipboard: opts.OnClipboard,
+		onMonitors:  opts.OnMonitors,
 		onClose:     opts.OnClose,
 		done:        make(chan struct{}),
 	}
@@ -171,6 +176,18 @@ func (v *Viewer) SendInput(ev protocol.InputEvent) error {
 	default:
 	}
 	return v.conn.WriteJSONWithin(protocol.MsgInputEvent, ev, inputWriteTimeout)
+}
+
+// SelectMonitor asks the host to stream a different display. The host decides
+// whether to honour it; the switch happens when frames from the new display
+// arrive (they carry its id).
+func (v *Viewer) SelectMonitor(monitorID int) error {
+	select {
+	case <-v.done:
+		return ErrNotConnected
+	default:
+	}
+	return v.conn.WriteJSONWithin(protocol.MsgSelectMonitor, protocol.SelectMonitor{MonitorID: monitorID}, inputWriteTimeout)
 }
 
 // SendClipboard forwards copied text to the host.
@@ -278,6 +295,17 @@ func (v *Viewer) readLoop() {
 				continue
 			}
 			v.onFrame(hdr, data)
+		case protocol.MsgMonitors:
+			if v.onMonitors == nil {
+				continue
+			}
+			var m protocol.Monitors
+			if protocol.DecodeJSON(f.Payload, &m) != nil {
+				continue
+			}
+			if len(m.Items) > 0 {
+				v.onMonitors(m.Items)
+			}
 		case protocol.MsgClipboard:
 			var cb protocol.Clipboard
 			if protocol.DecodeJSON(f.Payload, &cb) != nil || cb.Text == "" {

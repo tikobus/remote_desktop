@@ -67,6 +67,8 @@ type Status struct {
 
 	// RemotePreviewURL streams the frames received from the connected host.
 	RemotePreviewURL string `json:"remotePreviewUrl"`
+	// RemoteMonitors is the connected host's display list.
+	RemoteMonitors []protocol.Monitor `json:"remoteMonitors"`
 }
 
 // PreviewOptions configures the local capture/encode loop.
@@ -123,6 +125,8 @@ type RemoteStats struct {
 	LastError    string  `json:"lastError"`
 	MonitorID    int     `json:"monitorId"`
 	DecodeTarget string  `json:"decodeTarget"`
+	// Monitors is the host's display list, empty until the host sends it.
+	Monitors []protocol.Monitor `json:"monitors"`
 }
 
 // Service is the single Wails service backing the UI.
@@ -148,6 +152,10 @@ type Service struct {
 	pvCancel context.CancelFunc
 	pvDone   chan struct{}
 	pvStats  PreviewStats
+	// lastPreview keeps the negotiated options so switching monitors does not
+	// silently reset quality, scale or frame rate to the defaults.
+	lastPreview PreviewOptions
+	selectMu    sync.Mutex
 	// autoStream records that the preview was started for a viewer, so it can be
 	// stopped again when the last viewer disconnects.
 	autoStream bool
@@ -303,6 +311,22 @@ func (s *Service) currentViewer() *viewer.Viewer {
 	return s.viewer
 }
 
+// onRemoteMonitors records the host's display list for the UI picker.
+func (s *Service) onRemoteMonitors(list []protocol.Monitor) {
+	s.remoteMu.Lock()
+	s.remoteStats.Monitors = list
+	s.remoteMu.Unlock()
+}
+
+// SelectRemoteMonitor asks the connected host to stream a different display.
+func (s *Service) SelectRemoteMonitor(monitorID int) error {
+	v := s.currentViewer()
+	if v == nil {
+		return viewer.ErrNotConnected
+	}
+	return v.SelectMonitor(monitorID)
+}
+
 // applyRemoteClipboard writes text a peer copied to the local clipboard.
 func (s *Service) applyRemoteClipboard(text string) {
 	if err := s.syncer().Apply(text); err != nil {
@@ -366,6 +390,7 @@ func (s *Service) Status() Status {
 		PreviewURL:       s.PreviewURL(),
 		PairingCode:      cfg.PairingCode,
 		RemotePreviewURL: s.RemotePreviewURL(),
+		RemoteMonitors:   s.RemoteStats().Monitors,
 	}
 
 	s.hostMu.Lock()
@@ -496,30 +521,97 @@ func (s *Service) injector() input.Injector {
 }
 
 // syncScreens pushes the current monitor geometry to the injector so normalized
-// coordinates land on the right display. Cheap and idempotent; called whenever
-// the capture pipeline starts, since that is when the monitor list is refreshed.
-func (s *Service) syncScreens() {
-	in := s.injector()
-	if in == nil {
+// coordinates land on the right display, and returns the same geometry in wire
+// form so viewers can offer a display picker. Cheap and idempotent; called
+// whenever the capture pipeline starts, since that is when the list is refreshed.
+//
+// It deliberately does not touch hostMu: StartHost calls it while holding that
+// lock.
+func (s *Service) syncScreens() []protocol.Monitor {
+	c := s.capturerInstance()
+	if c == nil {
+		return nil
+	}
+	monitors, err := c.Monitors()
+	if err != nil {
+		return nil
+	}
+
+	screens := make([]input.Screen, 0, len(monitors))
+	advertised := make([]protocol.Monitor, 0, len(monitors))
+	for _, m := range monitors {
+		screens = append(screens, input.Screen{ID: m.ID, X: m.X, Y: m.Y, Width: m.Width, Height: m.Height})
+		advertised = append(advertised, protocol.Monitor{
+			ID: m.ID, Name: m.Name, X: m.X, Y: m.Y,
+			Width: m.Width, Height: m.Height, Primary: m.Primary,
+		})
+	}
+
+	if in := s.injector(); in != nil {
+		if aware, ok := in.(input.ScreenAware); ok {
+			aware.SetScreens(screens)
+		}
+	}
+	return advertised
+}
+
+// advertiseMonitors pushes the display list to connected viewers.
+func (s *Service) advertiseMonitors(list []protocol.Monitor) {
+	if len(list) == 0 {
 		return
 	}
-	aware, ok := in.(input.ScreenAware)
-	if !ok {
-		return
+	s.hostMu.Lock()
+	h := s.host
+	s.hostMu.Unlock()
+	if h != nil {
+		h.SetMonitors(list)
 	}
+}
+
+// selectMonitor handles a viewer asking for a different display: capture is
+// restarted on it with the options that were already negotiated.
+func (s *Service) selectMonitor(monitorID int) {
+	// Serialized: two viewers clicking different displays at once must not race
+	// two capture loops into existence.
+	s.selectMu.Lock()
+	defer s.selectMu.Unlock()
+
 	c := s.capturerInstance()
 	if c == nil {
 		return
 	}
 	monitors, err := c.Monitors()
 	if err != nil {
+		log.Printf("host: select monitor %d: %v", monitorID, err)
 		return
 	}
-	screens := make([]input.Screen, 0, len(monitors))
+	known := false
 	for _, m := range monitors {
-		screens = append(screens, input.Screen{ID: m.ID, X: m.X, Y: m.Y, Width: m.Width, Height: m.Height})
+		if m.ID == monitorID {
+			known = true
+			break
+		}
 	}
-	aware.SetScreens(screens)
+	if !known {
+		log.Printf("host: select monitor: unknown id %d", monitorID)
+		return
+	}
+
+	s.pvMu.Lock()
+	opts, running := s.lastPreview, s.pvStats.Running
+	s.pvMu.Unlock()
+	if !running {
+		return
+	}
+	if opts.MonitorID == monitorID {
+		return
+	}
+	opts.MonitorID = monitorID
+	if err := s.StartPreview(opts); err != nil {
+		log.Printf("host: switch to monitor %d: %v", monitorID, err)
+		return
+	}
+	log.Printf("host: streaming monitor %d on viewer request", monitorID)
 }
 
 // SendInput forwards one input event to the connected host. The UI calls this
@@ -616,6 +708,7 @@ func (s *Service) StartHost(port int) (string, error) {
 		Manager:         s.mgr,
 		Injector:        s.injector(),
 		OnClipboard:     s.applyRemoteClipboard,
+		OnSelectMonitor: s.selectMonitor,
 		OnSessionChange: s.onHostSessions,
 	})
 	if err != nil {
@@ -623,9 +716,9 @@ func (s *Service) StartHost(port int) (string, error) {
 	}
 	h.SetInputEnabled(s.inputOn.Load())
 	s.host = h
-	// The monitor list feeds coordinate mapping; refresh it before the first
-	// remote click can arrive.
-	s.syncScreens()
+	// The monitor list feeds coordinate mapping and the viewer's picker; refresh
+	// it before the first remote click can arrive.
+	h.SetMonitors(s.syncScreens())
 	log.Printf("host: listening on %s (fingerprint %s)", h.Addr(), transport.FormatFingerprint(ident.Fingerprint))
 	return code, nil
 }
@@ -688,6 +781,7 @@ func (s *Service) Connect(addr, code string) error {
 		Manager:           s.mgr,
 		OnFrame:           s.onRemoteFrame,
 		OnClipboard:       s.applyRemoteClipboard,
+		OnMonitors:        s.onRemoteMonitors,
 		// The host can disappear at any time; dropping the handle keeps Status()
 		// from reporting a session that no longer exists. It must not touch
 		// s.viewer here, because the field is only set after Connect returns.
@@ -795,8 +889,9 @@ func (s *Service) StartPreview(opts PreviewOptions) error {
 		return s.captureError()
 	}
 	opts = opts.normalized()
-	// Monitors may have changed since StartHost; refresh the injector mapping.
-	s.syncScreens()
+	// Monitors may have changed since StartHost; refresh the injector mapping and
+	// tell viewers about any new or resized display.
+	s.advertiseMonitors(s.syncScreens())
 
 	s.stopPreview()
 
@@ -807,6 +902,7 @@ func (s *Service) StartPreview(opts PreviewOptions) error {
 	s.pvCancel = cancel
 	s.pvDone = done
 	s.pvStats = PreviewStats{Running: true, MonitorID: opts.MonitorID}
+	s.lastPreview = opts
 	s.pvMu.Unlock()
 
 	go s.previewLoop(ctx, done, c, opts)

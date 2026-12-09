@@ -6,5 +6,6 @@ export {
 } from "./models.js";
 
 export type {
-    InputEvent
+    InputEvent,
+    Monitor
 } from "./models.js";

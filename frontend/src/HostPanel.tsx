@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Service } from '../bindings/github.com/mogu/remotedesk/internal/app'
-import type { Status } from '../bindings/github.com/mogu/remotedesk/internal/app'
+import type { PreviewStats, Status } from '../bindings/github.com/mogu/remotedesk/internal/app'
 import { Pill, s } from './ui'
 
 // HostPanel is the "被控端" role: it exposes this machine to viewers.
@@ -10,11 +10,31 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [lanIPs, setLanIPs] = useState<string[]>([])
+  const [stream, setStream] = useState<PreviewStats | null>(null)
 
   useEffect(() => {
     Service.LANAddresses()
       .then((v) => setLanIPs(v ?? []))
       .catch(() => setLanIPs([]))
+  }, [])
+
+  // The stream is started automatically when a viewer connects, so the page has
+  // to poll to show which display is going out.
+  useEffect(() => {
+    let alive = true
+    const tick = () => {
+      Service.PreviewStats()
+        .then((v) => {
+          if (alive) setStream(v ?? null)
+        })
+        .catch(() => {})
+    }
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
   }, [])
 
   const running = status?.hostRunning ?? false
@@ -136,6 +156,14 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
               ) : (
                 <Pill tone="warn">仅观看</Pill>
               )}
+            </span>
+          </div>
+          <div style={s.row}>
+            <span style={s.key}>正在传输</span>
+            <span style={s.val}>
+              {stream?.running
+                ? `显示器 #${stream.monitorId} · ${stream.width}×${stream.height} · ${stream.fps.toFixed(1)} fps`
+                : '未采集'}
             </span>
           </div>
           <div style={s.row}>

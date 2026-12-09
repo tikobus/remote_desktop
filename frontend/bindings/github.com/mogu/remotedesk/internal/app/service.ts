@@ -106,6 +106,13 @@ export function RemoteStats(): $CancellablePromise<$models.RemoteStats> {
 }
 
 /**
+ * SelectRemoteMonitor asks the connected host to stream a different display.
+ */
+export function SelectRemoteMonitor(monitorID: number): $CancellablePromise<void> {
+    return $Call.ByID(2965340319, monitorID);
+}
+
+/**
  * SendInput forwards one input event to the connected host. The UI calls this
  * for every mouse/key event, so it stays non-blocking.
  */

@@ -42,6 +42,8 @@ const (
 	MsgPing
 	MsgPong
 	MsgDisconnect
+	MsgMonitors
+	MsgSelectMonitor
 )
 
 func (t MessageType) String() string {
@@ -70,6 +72,10 @@ func (t MessageType) String() string {
 		return "PONG"
 	case MsgDisconnect:
 		return "DISCONNECT"
+	case MsgMonitors:
+		return "MONITORS"
+	case MsgSelectMonitor:
+		return "SELECT_MONITOR"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(t))
 	}

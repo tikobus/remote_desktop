@@ -107,6 +107,28 @@ type Clipboard struct {
 	Text string `json:"text"`
 }
 
+// Monitor describes one display on the host. Viewers use the geometry to pick a
+// display and to know which one the frames belong to.
+type Monitor struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	X       int    `json:"x"`
+	Y       int    `json:"y"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
+// Monitors is the host's display list, sent on connect and whenever it changes.
+type Monitors struct {
+	Items []Monitor `json:"items"`
+}
+
+// SelectMonitor asks the host to stream a different display.
+type SelectMonitor struct {
+	MonitorID int `json:"monitorId"`
+}
+
 // EncodeVideoFrame builds a MsgVideoFrame payload: the header length, the JSON
 // header, then the raw encoded frame. Keeping the JPEG outside the JSON avoids
 // base64 and its 33% size penalty.

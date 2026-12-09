@@ -14,12 +14,18 @@ import (
 
 func newHost(t *testing.T, code string) (*Host, *session.Manager) {
 	t.Helper()
+	return newHostWith(t, code, nil)
+}
+
+// newHostWith is newHost with a hook to tweak the options before Start.
+func newHostWith(t *testing.T, code string, tweak func(*Options)) (*Host, *session.Manager) {
+	t.Helper()
 	ident, err := transport.LoadOrCreateIdentity(t.TempDir())
 	if err != nil {
 		t.Fatalf("identity: %v", err)
 	}
 	mgr := session.NewManager()
-	h, err := Start(Options{
+	opts := Options{
 		Version:      "test",
 		DeviceName:   "host-pc",
 		Platform:     "windows/amd64",
@@ -28,7 +34,11 @@ func newHost(t *testing.T, code string) (*Host, *session.Manager) {
 		Code:         code,
 		Identity:     ident,
 		Manager:      mgr,
-	})
+	}
+	if tweak != nil {
+		tweak(&opts)
+	}
+	h, err := Start(opts)
 	if err != nil {
 		t.Fatalf("start host: %v", err)
 	}
@@ -420,4 +430,92 @@ func TestHostWithoutInjectorIgnoresInput(t *testing.T) {
 		t.Fatalf("send input: %v", err)
 	}
 	time.Sleep(100 * time.Millisecond)
+}
+
+// TestMonitorsAdvertisedAndSelectionForwarded covers the display picker
+// handshake: the host replays its list to a late joiner and forwards a
+// selection request to the service.
+func TestMonitorsAdvertisedAndSelectionForwarded(t *testing.T) {
+	selected := make(chan int, 4)
+	h, _ := newHostWith(t, "123456", func(o *Options) {
+		o.OnSelectMonitor = func(id int) { selected <- id }
+	})
+
+	monitors := []protocol.Monitor{
+		{ID: 0, Name: "primary", Width: 1920, Height: 1080, Primary: true},
+		{ID: 1, Name: "side", X: 1920, Width: 1280, Height: 1024},
+	}
+	h.SetMonitors(monitors)
+
+	got := make(chan []protocol.Monitor, 4)
+	v, err := viewer.Connect(viewer.Options{
+		Version:    "test",
+		DeviceName: "viewer-pc",
+		Platform:   "windows/amd64",
+		Addr:       h.Addr().String(),
+		Code:       "123456",
+		Manager:    session.NewManager(),
+		OnMonitors: func(list []protocol.Monitor) { got <- list },
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer v.Close()
+
+	select {
+	case list := <-got:
+		if len(list) != 2 || list[1].ID != 1 || list[1].X != 1920 {
+			t.Fatalf("advertised monitors = %+v", list)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("viewer never received the display list")
+	}
+
+	if err := v.SelectMonitor(1); err != nil {
+		t.Fatalf("select monitor: %v", err)
+	}
+	select {
+	case id := <-selected:
+		if id != 1 {
+			t.Fatalf("host forwarded monitor %d, want 1", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("host never forwarded the selection")
+	}
+}
+
+// TestMonitorsPushedAfterConnect checks a viewer that was already attached sees
+// a display list that becomes known later (e.g. capture started afterwards).
+func TestMonitorsPushedAfterConnect(t *testing.T) {
+	h, _ := newHost(t, "123456")
+
+	got := make(chan []protocol.Monitor, 4)
+	v, err := viewer.Connect(viewer.Options{
+		Version:    "test",
+		DeviceName: "viewer-pc",
+		Platform:   "windows/amd64",
+		Addr:       h.Addr().String(),
+		Code:       "123456",
+		Manager:    session.NewManager(),
+		OnMonitors: func(list []protocol.Monitor) { got <- list },
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer v.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && h.ActiveSessions() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	h.SetMonitors([]protocol.Monitor{{ID: 3, Width: 800, Height: 600}})
+	select {
+	case list := <-got:
+		if len(list) != 1 || list[0].ID != 3 {
+			t.Fatalf("pushed monitors = %+v", list)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("display list was not pushed to the connected viewer")
+	}
 }

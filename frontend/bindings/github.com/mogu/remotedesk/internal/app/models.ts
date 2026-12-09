@@ -6,6 +6,9 @@
 import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as protocol$0 from "../protocol/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as session$0 from "../session/models.js";
 
 /**
@@ -60,6 +63,11 @@ export interface RemoteStats {
     "lastError": string;
     "monitorId": number;
     "decodeTarget": string;
+
+    /**
+     * Monitors is the host's display list, empty until the host sends it.
+     */
+    "monitors": protocol$0.Monitor[] | null;
 }
 
 /**
@@ -115,4 +123,9 @@ export interface Status {
      * RemotePreviewURL streams the frames received from the connected host.
      */
     "remotePreviewUrl": string;
+
+    /**
+     * RemoteMonitors is the connected host's display list.
+     */
+    "remoteMonitors": protocol$0.Monitor[] | null;
 }

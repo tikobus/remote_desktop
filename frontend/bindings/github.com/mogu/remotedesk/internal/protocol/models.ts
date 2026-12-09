@@ -41,3 +41,17 @@ export enum InputKind {
     InputMouseWheel = 3,
     InputKey = 4,
 };
+
+/**
+ * Monitor describes one display on the host. Viewers use the geometry to pick a
+ * display and to know which one the frames belong to.
+ */
+export interface Monitor {
+    "id": number;
+    "name": string;
+    "x": number;
+    "y": number;
+    "width": number;
+    "height": number;
+    "primary": boolean;
+}

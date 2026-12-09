@@ -10,7 +10,6 @@ permissions:
   contents: read
 
 env:
-  # Keep in sync with go.mod / docs/开发计划.md
   WAILS_VERSION: v3.1.0
   NODE_VERSION: "22"
 
@@ -19,9 +18,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fast, pure-Go checks. internal/... does not import wails, so no GTK/WebKit
+  # dev packages are needed on a Linux runner.
   test:
-    name: Test & build check
+    name: Unit tests
     runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./internal/...
+
+      - name: Test
+        env:
+          CGO_ENABLED: "1" # required by the race detector
+        run: go test -race ./internal/...
+
+  # The app itself can only be compiled for Windows (the Linux/macOS backends of
+  # Wails require system GUI libraries). Build on a Windows runner instead of
+  # fighting pkg-config.
+  build-windows:
+    name: Build Windows (amd64)
+    runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -40,10 +65,10 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install Wails v3 CLI
-        # CGO off keeps the CLI a static binary: no GTK/WebKit dev packages needed.
-        env:
-          CGO_ENABLED: "0"
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -53,23 +78,18 @@ jobs:
         working-directory: frontend
         run: npm run build
 
+      # `go vet .` needs frontend/dist because main.go embeds it.
       - name: Vet
         run: |
           go vet ./internal/...
           go vet .
 
-      - name: Unit tests
-        env:
-          CGO_ENABLED: "1" # required by the race detector
-        run: go test -race ./internal/...
-
-      - name: Cross-compile Windows (amd64)
+      - name: Build
         run: wails3 task build GOOS=windows ARCH=amd64
 
       - name: Verify artifact
-        run: |
-          file bin/remotedesk.exe
-          ls -lh bin/remotedesk.exe
+        shell: bash
+        run: ls -lh bin/remotedesk.exe
 
       - name: Upload Windows binary
         uses: actions/upload-artifact@v4

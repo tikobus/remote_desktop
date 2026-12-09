@@ -23,9 +23,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Windows binaries are pure Go (no cgo), so both architectures build natively
+  # on a Windows runner. Building on Ubuntu would drag in the GTK/WebKit cgo
+  # backend of Wails, which is not what we ship.
   windows:
     name: Windows ${{ matrix.arch }}
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
@@ -48,23 +51,24 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install Wails v3 CLI
-        env:
-          CGO_ENABLED: "0"
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+        shell: bash
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci --no-audit --no-fund
 
       - name: Build for Windows/${{ matrix.arch }}
-        # Windows target code is pure Go (no cgo), so no mingw toolchain needed.
         run: wails3 task build GOOS=windows ARCH=${{ matrix.arch }}
 
       - name: Collect artifact
+        shell: bash
         run: |
           mkdir -p dist
           cp bin/remotedesk.exe "dist/RemoteDesk-windows-${{ matrix.arch }}.exe"
-          file "dist/RemoteDesk-windows-${{ matrix.arch }}.exe"
+          ls -lh dist
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -100,7 +104,7 @@ jobs:
       - name: Generate checksums
         working-directory: dist
         run: |
-          find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.zip' \) -printf '%f\n' \
+          find . -maxdepth 1 -type f -name '*.exe' -printf '%f\n' \
             | sort | xargs -r sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 

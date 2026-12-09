@@ -67,6 +67,10 @@ export default function App() {
         {tab === 'viewer' && <ViewerPanel status={status} onChange={() => void refresh()} />}
 
         {error && <div style={s.err}>{error}</div>}
+
+        <div style={{ ...s.hint, marginTop: 18, fontSize: 11, opacity: 0.7 }}>
+          v{status?.version ?? '—'} · 日志：{status?.logPath || '不可用'}（联调出问题时先看这里）
+        </div>
       </div>
     </div>
   )

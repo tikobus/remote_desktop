@@ -1,6 +1,27 @@
 // Package config holds persisted application settings.
 package config
 
+import (
+	"os"
+	"path/filepath"
+)
+
+// Dir is where RemoteDesk keeps its per-user files.
+func Dir() string {
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		return "."
+	}
+	return filepath.Join(base, "RemoteDesk")
+}
+
+// LogPath is the log file both roles write to. A GUI build has no console on
+// Windows, so logging to a file is the only way to debug a machine that is not
+// attached to a debugger.
+func LogPath() string {
+	return filepath.Join(Dir(), "remotedesk.log")
+}
+
 // Config is the on-disk application configuration.
 type Config struct {
 	// DeviceName is advertised to peers.

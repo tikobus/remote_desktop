@@ -78,6 +78,17 @@ wails3 task build
 wails3 dev
 ```
 
+## 双机联调
+
+两台 Windows 机器上的一次性完整验证清单见 [`docs/联调清单.md`](docs/联调清单.md)：
+冒烟 → 画面 → 键鼠 → 剪贴板 → 多显示器 → 10 分钟稳定性 → 排障顺序 → 问题记录格式。
+
+日志位置（GUI 程序没有控制台，日志同时写文件）：
+
+```
+%APPDATA%\RemoteDesk\remotedesk.log      # 超过 8 MB 归档为 remotedesk.log.old
+```
+
 ## 在 Windows 上验证 M1（本机预览）
 
 1. 运行 `bin/remotedesk.exe`（或 `wails3 dev`）。

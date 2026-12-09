@@ -128,4 +128,9 @@ export interface Status {
      * RemoteMonitors is the connected host's display list.
      */
     "remoteMonitors": protocol$0.Monitor[] | null;
+
+    /**
+     * LogPath is where this process writes its log, for field debugging.
+     */
+    "logPath": string;
 }

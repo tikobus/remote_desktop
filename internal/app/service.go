@@ -69,6 +69,8 @@ type Status struct {
 	RemotePreviewURL string `json:"remotePreviewUrl"`
 	// RemoteMonitors is the connected host's display list.
 	RemoteMonitors []protocol.Monitor `json:"remoteMonitors"`
+	// LogPath is where this process writes its log, for field debugging.
+	LogPath string `json:"logPath"`
 }
 
 // PreviewOptions configures the local capture/encode loop.
@@ -391,6 +393,7 @@ func (s *Service) Status() Status {
 		PairingCode:      cfg.PairingCode,
 		RemotePreviewURL: s.RemotePreviewURL(),
 		RemoteMonitors:   s.RemoteStats().Monitors,
+		LogPath:          config.LogPath(),
 	}
 
 	s.hostMu.Lock()

@@ -88,6 +88,17 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
     }
   }, [status?.clipboardEnabled, onChange])
 
+  const testInject = useCallback(async () => {
+    setError('')
+    setNotice('')
+    try {
+      await Service.TestInject()
+      setNotice('已让本机注入器把鼠标移到左上角；没动的话是注入被拦（杀软/权限）')
+    } catch (e) {
+      setError(String(e))
+    }
+  }, [])
+
   const copyFingerprint = useCallback(() => {
     const fp = status?.localFingerprint
     if (!fp) return
@@ -204,6 +215,14 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
             disabled={status?.inputAvailable === false}
           >
             {status?.inputEnabled ? '暂停远程操作' : '允许远程操作'}
+          </button>
+          <button
+            style={{ ...s.btnOff, padding: '5px 10px', fontSize: 12 }}
+            onClick={() => void testInject()}
+            disabled={status?.inputAvailable === false}
+            title="不走网络，直接调用本机注入器把鼠标移到左上角：用来分辨是注入被拦还是事件没到"
+          >
+            自测注入
           </button>
         </div>
         <div style={s.hint}>

@@ -85,6 +85,17 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
     }
   }, [addr, code, onChange])
 
+  const testRemoteInput = useCallback(async () => {
+    setError('')
+    setNotice('')
+    try {
+      await Service.TestRemoteInput()
+      setNotice('已通过同一条通道发出一条鼠标移动；对端鼠标没动就说明事件没到或注入失败')
+    } catch (e) {
+      setError(String(e))
+    }
+  }, [])
+
   const disconnect = useCallback(async () => {
     setBusy(true)
     try {
@@ -154,6 +165,18 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
 
         {error && <div style={s.err}>{error}</div>}
         {notice && !error && <div style={s.ok}>{notice}</div>}
+
+        {connected && (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12 }}>
+            <button
+              style={{ ...s.btnOff, padding: '5px 10px', fontSize: 12 }}
+              onClick={() => void testRemoteInput()}
+              title="通过同一条通道发出一条鼠标移动：用来分辨是前端没捕获事件还是事件没到对端"
+            >
+              自测发送（移到对端左上角）
+            </button>
+          </div>
+        )}
 
         {connected && monitors.length > 1 && (
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>

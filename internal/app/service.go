@@ -676,6 +676,33 @@ func (s *Service) SetClipboardEnabled(on bool) error {
 	return nil
 }
 
+// TestInject moves the cursor through the real injector, bypassing the network.
+// It separates "injection is blocked on this machine" (antivirus, missing
+// desktop access) from "the events never got here".
+func (s *Service) TestInject() error {
+	in := s.injector()
+	if in == nil {
+		return input.ErrUnsupported
+	}
+	return in.Move(-1, 0.15, 0.15)
+}
+
+// TestRemoteInput sends one synthetic mouse move to the connected host. It
+// separates "the webview never captured the event" from "the event never
+// survived the trip".
+func (s *Service) TestRemoteInput() error {
+	v := s.currentViewer()
+	if v == nil {
+		return viewer.ErrNotConnected
+	}
+	return s.SendInput(protocol.InputEvent{
+		Kind:    protocol.InputMouseMove,
+		Monitor: s.RemoteStats().MonitorID,
+		X:       0.15,
+		Y:       0.15,
+	})
+}
+
 // SetInputEnabled lets the user cut remote control while keeping the video
 // stream alive ("看可以，别动我的鼠标").
 func (s *Service) SetInputEnabled(on bool) error {

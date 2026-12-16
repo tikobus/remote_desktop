@@ -3,6 +3,10 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import { Create as $Create } from "@wailsio/runtime";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -14,7 +18,7 @@ import * as session$0 from "../session/models.js";
 /**
  * PreviewOptions configures the local capture/encode loop.
  */
-export interface PreviewOptions {
+export class PreviewOptions {
     /**
      * -1 = primary display
      */
@@ -30,12 +34,38 @@ export interface PreviewOptions {
      */
     "scale": number;
     "targetFps": number;
+
+    /** Creates a new PreviewOptions instance. */
+    constructor($$source: Partial<PreviewOptions> = {}) {
+        if (!("monitorId" in $$source)) {
+            this["monitorId"] = 0;
+        }
+        if (!("quality" in $$source)) {
+            this["quality"] = 0;
+        }
+        if (!("scale" in $$source)) {
+            this["scale"] = 0;
+        }
+        if (!("targetFps" in $$source)) {
+            this["targetFps"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PreviewOptions instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PreviewOptions {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PreviewOptions($$parsedSource as Partial<PreviewOptions>);
+    }
 }
 
 /**
  * PreviewStats reports the health of the capture loop.
  */
-export interface PreviewStats {
+export class PreviewStats {
     "running": boolean;
     "monitorId": number;
     "width": number;
@@ -46,12 +76,56 @@ export interface PreviewStats {
     "frames": number;
     "lastBytes": number;
     "lastError": string;
+
+    /** Creates a new PreviewStats instance. */
+    constructor($$source: Partial<PreviewStats> = {}) {
+        if (!("running" in $$source)) {
+            this["running"] = false;
+        }
+        if (!("monitorId" in $$source)) {
+            this["monitorId"] = 0;
+        }
+        if (!("width" in $$source)) {
+            this["width"] = 0;
+        }
+        if (!("height" in $$source)) {
+            this["height"] = 0;
+        }
+        if (!("fps" in $$source)) {
+            this["fps"] = 0;
+        }
+        if (!("captureMs" in $$source)) {
+            this["captureMs"] = 0;
+        }
+        if (!("encodeMs" in $$source)) {
+            this["encodeMs"] = 0;
+        }
+        if (!("frames" in $$source)) {
+            this["frames"] = 0;
+        }
+        if (!("lastBytes" in $$source)) {
+            this["lastBytes"] = 0;
+        }
+        if (!("lastError" in $$source)) {
+            this["lastError"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PreviewStats instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PreviewStats {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PreviewStats($$parsedSource as Partial<PreviewStats>);
+    }
 }
 
 /**
  * RemoteStats reports the health of the inbound video stream.
  */
-export interface RemoteStats {
+export class RemoteStats {
     "connected": boolean;
     "width": number;
     "height": number;
@@ -67,17 +141,71 @@ export interface RemoteStats {
     /**
      * Monitors is the host's display list, empty until the host sends it.
      */
-    "monitors": protocol$0.Monitor[] | null;
+    "monitors": protocol$0.Monitor[];
+
+    /** Creates a new RemoteStats instance. */
+    constructor($$source: Partial<RemoteStats> = {}) {
+        if (!("connected" in $$source)) {
+            this["connected"] = false;
+        }
+        if (!("width" in $$source)) {
+            this["width"] = 0;
+        }
+        if (!("height" in $$source)) {
+            this["height"] = 0;
+        }
+        if (!("fps" in $$source)) {
+            this["fps"] = 0;
+        }
+        if (!("frames" in $$source)) {
+            this["frames"] = 0;
+        }
+        if (!("lastBytes" in $$source)) {
+            this["lastBytes"] = 0;
+        }
+        if (!("totalBytes" in $$source)) {
+            this["totalBytes"] = 0;
+        }
+        if (!("lastFrameMs" in $$source)) {
+            this["lastFrameMs"] = 0;
+        }
+        if (!("lastError" in $$source)) {
+            this["lastError"] = "";
+        }
+        if (!("monitorId" in $$source)) {
+            this["monitorId"] = 0;
+        }
+        if (!("decodeTarget" in $$source)) {
+            this["decodeTarget"] = "";
+        }
+        if (!("monitors" in $$source)) {
+            this["monitors"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RemoteStats instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RemoteStats {
+        const $$createField11_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("monitors" in $$parsedSource) {
+            $$parsedSource["monitors"] = $$createField11_0($$parsedSource["monitors"]);
+        }
+        return new RemoteStats($$parsedSource as Partial<RemoteStats>);
+    }
 }
 
 /**
  * Status is a snapshot shown on the UI home screen.
  */
-export interface Status {
+export class Status {
     "version": string;
     "platform": string;
     "config": config$0.Config;
-    "sessions": session$0.Info[] | null;
+    "sessions": session$0.Info[];
     "captureAvailable": boolean;
     "captureError": string;
     "previewUrl": string;
@@ -127,7 +255,7 @@ export interface Status {
     /**
      * RemoteMonitors is the connected host's display list.
      */
-    "remoteMonitors": protocol$0.Monitor[] | null;
+    "remoteMonitors": protocol$0.Monitor[];
 
     /**
      * LogPath is where this process writes its log, for field debugging.
@@ -146,4 +274,127 @@ export interface Status {
     "inputIgnored": number;
     "inputInjectErrors": number;
     "inputLastError": string;
+
+    /** Creates a new Status instance. */
+    constructor($$source: Partial<Status> = {}) {
+        if (!("version" in $$source)) {
+            this["version"] = "";
+        }
+        if (!("platform" in $$source)) {
+            this["platform"] = "";
+        }
+        if (!("config" in $$source)) {
+            this["config"] = (new config$0.Config());
+        }
+        if (!("sessions" in $$source)) {
+            this["sessions"] = [];
+        }
+        if (!("captureAvailable" in $$source)) {
+            this["captureAvailable"] = false;
+        }
+        if (!("captureError" in $$source)) {
+            this["captureError"] = "";
+        }
+        if (!("previewUrl" in $$source)) {
+            this["previewUrl"] = "";
+        }
+        if (!("hostRunning" in $$source)) {
+            this["hostRunning"] = false;
+        }
+        if (!("hostAddr" in $$source)) {
+            this["hostAddr"] = "";
+        }
+        if (!("pairingCode" in $$source)) {
+            this["pairingCode"] = "";
+        }
+        if (!("inputEnabled" in $$source)) {
+            this["inputEnabled"] = false;
+        }
+        if (!("inputAvailable" in $$source)) {
+            this["inputAvailable"] = false;
+        }
+        if (!("clipboardAvailable" in $$source)) {
+            this["clipboardAvailable"] = false;
+        }
+        if (!("clipboardEnabled" in $$source)) {
+            this["clipboardEnabled"] = false;
+        }
+        if (!("clipboardSynced" in $$source)) {
+            this["clipboardSynced"] = 0;
+        }
+        if (!("localFingerprint" in $$source)) {
+            this["localFingerprint"] = "";
+        }
+        if (!("viewerConnected" in $$source)) {
+            this["viewerConnected"] = false;
+        }
+        if (!("viewerPeer" in $$source)) {
+            this["viewerPeer"] = "";
+        }
+        if (!("viewerName" in $$source)) {
+            this["viewerName"] = "";
+        }
+        if (!("viewerLatencyMs" in $$source)) {
+            this["viewerLatencyMs"] = 0;
+        }
+        if (!("remotePreviewUrl" in $$source)) {
+            this["remotePreviewUrl"] = "";
+        }
+        if (!("remoteMonitors" in $$source)) {
+            this["remoteMonitors"] = [];
+        }
+        if (!("logPath" in $$source)) {
+            this["logPath"] = "";
+        }
+        if (!("inputSent" in $$source)) {
+            this["inputSent"] = 0;
+        }
+        if (!("inputSendErrors" in $$source)) {
+            this["inputSendErrors"] = 0;
+        }
+        if (!("inputReceived" in $$source)) {
+            this["inputReceived"] = 0;
+        }
+        if (!("inputInjected" in $$source)) {
+            this["inputInjected"] = 0;
+        }
+        if (!("inputIgnored" in $$source)) {
+            this["inputIgnored"] = 0;
+        }
+        if (!("inputInjectErrors" in $$source)) {
+            this["inputInjectErrors"] = 0;
+        }
+        if (!("inputLastError" in $$source)) {
+            this["inputLastError"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new Status instance from a string or object.
+     */
+    static createFrom($$source: any = {}): Status {
+        const $$createField2_0 = $$createType2;
+        const $$createField3_0 = $$createType4;
+        const $$createField21_0 = $$createType1;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("config" in $$parsedSource) {
+            $$parsedSource["config"] = $$createField2_0($$parsedSource["config"]);
+        }
+        if ("sessions" in $$parsedSource) {
+            $$parsedSource["sessions"] = $$createField3_0($$parsedSource["sessions"]);
+        }
+        if ("remoteMonitors" in $$parsedSource) {
+            $$parsedSource["remoteMonitors"] = $$createField21_0($$parsedSource["remoteMonitors"]);
+        }
+        return new Status($$parsedSource as Partial<Status>);
+    }
 }
+
+// Private type creation functions
+const $$createType0 = protocol$0.Monitor.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = config$0.Config.createFrom;
+const $$createType3 = session$0.Info.createFrom;
+const $$createType4 = $Create.Array($$createType3);

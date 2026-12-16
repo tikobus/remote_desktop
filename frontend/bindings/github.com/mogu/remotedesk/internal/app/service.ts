@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -50,9 +50,7 @@ export function GeneratePairingCode(digits: number): $CancellablePromise<string>
  * GetConfig returns the current configuration.
  */
 export function GetConfig(): $CancellablePromise<config$0.Config> {
-    return $Call.ByID(3331761393).then(($result: any) => {
-        return $$createType0($result);
-    });
+    return $Call.ByID(3331761393);
 }
 
 /**
@@ -66,28 +64,22 @@ export function GetPairingCode(): $CancellablePromise<string> {
  * LANAddresses lists this machine's non-loopback IPv4 addresses, so the host
  * page can tell the user what to type on the viewer side.
  */
-export function LANAddresses(): $CancellablePromise<string[]> {
-    return $Call.ByID(1584970080).then(($result: any) => {
-        return $$createType1($result);
-    });
+export function LANAddresses(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(1584970080);
 }
 
 /**
  * ListMonitors enumerates the displays available for capture.
  */
-export function ListMonitors(): $CancellablePromise<capture$0.Monitor[]> {
-    return $Call.ByID(3203693398).then(($result: any) => {
-        return $$createType3($result);
-    });
+export function ListMonitors(): $CancellablePromise<capture$0.Monitor[] | null> {
+    return $Call.ByID(3203693398);
 }
 
 /**
  * PreviewStats returns a snapshot of the capture loop statistics.
  */
 export function PreviewStats(): $CancellablePromise<$models.PreviewStats> {
-    return $Call.ByID(2630028166).then(($result: any) => {
-        return $$createType4($result);
-    });
+    return $Call.ByID(2630028166);
 }
 
 /**
@@ -110,9 +102,7 @@ export function RemotePreviewURL(): $CancellablePromise<string> {
  * RemoteStats returns inbound stream statistics.
  */
 export function RemoteStats(): $CancellablePromise<$models.RemoteStats> {
-    return $Call.ByID(1055175930).then(($result: any) => {
-        return $$createType5($result);
-    });
+    return $Call.ByID(1055175930);
 }
 
 /**
@@ -171,9 +161,7 @@ export function StartPreview(opts: $models.PreviewOptions): $CancellablePromise<
  * Status returns the current application state.
  */
 export function Status(): $CancellablePromise<$models.Status> {
-    return $Call.ByID(1195515939).then(($result: any) => {
-        return $$createType6($result);
-    });
+    return $Call.ByID(1195515939);
 }
 
 /**
@@ -207,12 +195,3 @@ export function TestInject(): $CancellablePromise<void> {
 export function TestRemoteInput(): $CancellablePromise<void> {
     return $Call.ByID(3009248125);
 }
-
-// Private type creation functions
-const $$createType0 = config$0.Config.createFrom;
-const $$createType1 = $Create.Array($Create.Any);
-const $$createType2 = capture$0.Monitor.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = $models.PreviewStats.createFrom;
-const $$createType5 = $models.RemoteStats.createFrom;
-const $$createType6 = $models.Status.createFrom;

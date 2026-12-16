@@ -6,7 +6,7 @@ export {
     Service
 };
 
-export {
+export type {
     PreviewOptions,
     PreviewStats,
     RemoteStats,

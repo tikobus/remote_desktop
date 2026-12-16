@@ -68,6 +68,48 @@ type Host struct {
 	// monitors is the display list advertised to viewers. It is guarded by mu
 	// and replayed to every viewer that connects after it was set.
 	monitors []protocol.Monitor
+
+	// Input counters. On a real machine "no input" has three very different
+	// causes -- nothing arrived, the switch was off, or injection failed -- and
+	// there is no other way to tell them apart from the UI.
+	inputStats inputCounters
+}
+
+// InputStats is a snapshot of what the host did with remote input.
+type InputStats struct {
+	Received  uint64 `json:"received"`
+	Injected  uint64 `json:"injected"`
+	Ignored   uint64 `json:"ignored"`
+	Errors    uint64 `json:"errors"`
+	LastError string `json:"lastError"`
+}
+
+type inputCounters struct {
+	mu        sync.Mutex
+	received  uint64
+	injected  uint64
+	ignored   uint64
+	errors    uint64
+	lastError string
+}
+
+// snapshot copies the counters out under the lock.
+func (c *inputCounters) snapshot() InputStats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return InputStats{
+		Received:  c.received,
+		Injected:  c.injected,
+		Ignored:   c.ignored,
+		Errors:    c.errors,
+		LastError: c.lastError,
+	}
+}
+
+func (c *inputCounters) record(fn func(*inputCounters)) {
+	c.mu.Lock()
+	fn(c)
+	c.mu.Unlock()
 }
 
 // Start binds the listener and begins accepting viewers.
@@ -337,18 +379,45 @@ func (h *Host) serve(c *transport.Conn) {
 	log.Printf("host: session %s closed", id)
 }
 
+// InputStats reports what has happened to remote input so far.
+func (h *Host) InputStats() InputStats {
+	return h.inputStats.snapshot()
+}
+
 // handleInput applies one remote input event. Malformed events and injection
-// failures are logged and dropped: an event that cannot be applied (UIPI, a
+// failures are counted and dropped: an event that cannot be applied (UIPI, a
 // disconnected window station) must never tear down the session.
+//
+// The first event of each kind and the first few failures are logged, because
+// "controls do nothing" is otherwise indistinguishable from "controls never
+// arrived".
 func (h *Host) handleInput(payload []byte) {
+	h.inputStats.record(func(c *inputCounters) {
+		c.received++
+		if c.received == 1 {
+			// Log the raw JSON of the very first event: if the viewer's wire
+			// format ever drifts from ours, this is the line that shows it.
+			log.Printf("host: first input event (%d bytes): %.160s", len(payload), payload)
+		}
+	})
+
 	if h.opts.Injector == nil || !h.inputEnabled.Load() {
+		h.inputStats.record(func(c *inputCounters) {
+			c.ignored++
+			if c.ignored == 1 {
+				log.Printf("host: input ignored: injector=%v enabled=%v", h.opts.Injector != nil, h.inputEnabled.Load())
+			}
+		})
 		return
 	}
+
 	var ev protocol.InputEvent
 	if err := protocol.DecodeJSON(payload, &ev); err != nil {
-		log.Printf("host: bad input event: %v", err)
+		h.recordInjectError(fmt.Errorf("bad input event: %w", err))
 		return
 	}
+	// Unknown kinds are dropped: a newer viewer may send a kind this build does
+	// not know, and that is not an error.
 	var err error
 	switch ev.Kind {
 	case protocol.InputMouseMove:
@@ -361,8 +430,23 @@ func (h *Host) handleInput(payload []byte) {
 		err = h.opts.Injector.Key(ev.KeyCode, ev.Down, ev.Mods)
 	}
 	if err != nil {
-		log.Printf("host: inject input: %v", err)
+		h.recordInjectError(err)
+		return
 	}
+	h.inputStats.record(func(c *inputCounters) { c.injected++ })
+}
+
+// recordInjectError keeps the last failure for the UI and logs the first few:
+// an injection failure repeats thousands of times per second once a mouse is
+// moved, so logging each one would bury the log.
+func (h *Host) recordInjectError(err error) {
+	h.inputStats.record(func(c *inputCounters) {
+		c.errors++
+		c.lastError = err.Error()
+		if c.errors <= 3 {
+			log.Printf("host: inject input: %v", err)
+		}
+	})
 }
 
 // handleClipboard applies text a viewer copied. Clipboard sync is opt-out, so

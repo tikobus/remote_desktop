@@ -133,4 +133,17 @@ export interface Status {
      * LogPath is where this process writes its log, for field debugging.
      */
     "logPath": string;
+
+    /**
+     * Input diagnostics. Sent counts what this viewer handed to the socket;
+     * Injected/Ignored/Errors are the host's view of the same events and are
+     * only meaningful while this process is the one being controlled.
+     */
+    "inputSent": number;
+    "inputSendErrors": number;
+    "inputReceived": number;
+    "inputInjected": number;
+    "inputIgnored": number;
+    "inputInjectErrors": number;
+    "inputLastError": string;
 }

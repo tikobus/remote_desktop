@@ -269,6 +269,14 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
           </span>
         </div>
         <div style={s.row}>
+          <span style={s.key}>输入发送</span>
+          <span style={s.val}>
+            {connected
+              ? `已发 ${status?.inputSent ?? 0}${(status?.inputSendErrors ?? 0) > 0 ? ` · 失败 ${status?.inputSendErrors}` : ''}`
+              : '—'}
+          </span>
+        </div>
+        <div style={s.row}>
           <span style={s.key}>往返延迟</span>
           <span style={s.val}>{connected ? `${status?.viewerLatencyMs ?? 0} ms` : '—'}</span>
         </div>

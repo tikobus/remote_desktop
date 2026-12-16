@@ -159,6 +159,17 @@ export default function HostPanel({ status, onChange }: { status: Status | null;
             </span>
           </div>
           <div style={s.row}>
+            <span style={s.key}>远程输入</span>
+            <span style={s.val}>
+              {status?.inputAvailable === false
+                ? '本平台不支持注入'
+                : (status?.inputReceived ?? 0) === 0
+                  ? '尚未收到任何事件'
+                  : `收到 ${status?.inputReceived ?? 0} · 注入 ${status?.inputInjected ?? 0} · 忽略 ${status?.inputIgnored ?? 0} · 失败 ${status?.inputInjectErrors ?? 0}`}
+            </span>
+          </div>
+          {status?.inputLastError ? <div style={{ ...s.hint, color: '#ff9a9a' }}>{status.inputLastError}</div> : null}
+          <div style={s.row}>
             <span style={s.key}>正在传输</span>
             <span style={s.val}>
               {stream?.running

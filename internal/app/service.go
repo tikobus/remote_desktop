@@ -71,6 +71,17 @@ type Status struct {
 	RemoteMonitors []protocol.Monitor `json:"remoteMonitors"`
 	// LogPath is where this process writes its log, for field debugging.
 	LogPath string `json:"logPath"`
+
+	// Input diagnostics. Sent counts what this viewer handed to the socket;
+	// Injected/Ignored/Errors are the host's view of the same events and are
+	// only meaningful while this process is the one being controlled.
+	InputSent         uint64 `json:"inputSent"`
+	InputSendErrors   uint64 `json:"inputSendErrors"`
+	InputReceived     uint64 `json:"inputReceived"`
+	InputInjected     uint64 `json:"inputInjected"`
+	InputIgnored      uint64 `json:"inputIgnored"`
+	InputInjectErrors uint64 `json:"inputInjectErrors"`
+	InputLastError    string `json:"inputLastError"`
 }
 
 // PreviewOptions configures the local capture/encode loop.
@@ -176,6 +187,9 @@ type Service struct {
 	// inputOn mirrors host.SetInputEnabled so Status can report it without
 	// taking the host lock on every poll.
 	inputOn atomic.Bool
+	// Counters for the viewer side of input, for field diagnosis.
+	inputSent     atomic.Uint64
+	inputSendErrs atomic.Uint64
 
 	injOnce sync.Once
 	inj     input.Injector
@@ -394,8 +408,22 @@ func (s *Service) Status() Status {
 		RemotePreviewURL: s.RemotePreviewURL(),
 		RemoteMonitors:   s.RemoteStats().Monitors,
 		LogPath:          config.LogPath(),
+		InputSent:        s.inputSent.Load(),
+		InputSendErrors:  s.inputSendErrs.Load(),
 	}
 
+	// Host-side input counters, when this process is the one being controlled.
+	s.hostMu.Lock()
+	h := s.host
+	s.hostMu.Unlock()
+	if h != nil {
+		is := h.InputStats()
+		st.InputReceived = is.Received
+		st.InputInjected = is.Injected
+		st.InputIgnored = is.Ignored
+		st.InputInjectErrors = is.Errors
+		st.InputLastError = is.LastError
+	}
 	s.hostMu.Lock()
 	if h := s.host; h != nil {
 		st.HostRunning = true
@@ -624,9 +652,17 @@ func (s *Service) SendInput(ev protocol.InputEvent) error {
 	v := s.viewer
 	s.vwMu.Unlock()
 	if v == nil {
+		s.inputSendErrs.Add(1)
 		return errors.New("app: not connected")
 	}
-	return v.SendInput(ev)
+	if err := v.SendInput(ev); err != nil {
+		if n := s.inputSendErrs.Add(1); n <= 3 {
+			log.Printf("viewer: send input: %v", err)
+		}
+		return err
+	}
+	s.inputSent.Add(1)
+	return nil
 }
 
 // SetClipboardEnabled turns clipboard sync on or off in both directions. Text

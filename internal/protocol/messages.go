@@ -8,11 +8,12 @@ import (
 
 // Capability bit flags advertised during the handshake.
 const (
-	CapVideo     uint32 = 1 << iota // host can stream video
-	CapInput                        // host can inject input
-	CapClipboard                    // clipboard sync
-	CapFile                         // file transfer
-	CapMultiMon                     // multiple monitors
+	CapVideo         uint32 = 1 << iota // host can stream video
+	CapInput                            // host can inject input
+	CapClipboard                        // clipboard sync
+	CapFile                             // file transfer
+	CapMultiMon                         // multiple monitors
+	CapRelativeMouse                    // host can inject relative mouse motion
 )
 
 // Hello is sent by the viewer right after connecting.
@@ -93,10 +94,13 @@ const (
 	InputMouseButton
 	InputMouseWheel
 	InputKey
+	InputMouseRelative // signed relative delta, not normalized coordinates
 )
 
-// InputEvent is a single normalized input action.
-// X and Y are normalized to [0,1] relative to the target monitor.
+// InputEvent is a single input action.
+// For absolute mouse movement X and Y are normalized to [0,1] relative to the
+// target monitor. For InputMouseRelative, DeltaX/DeltaY carry signed relative
+// mouse motion instead: positive X is right, positive Y is down.
 type InputEvent struct {
 	Kind    InputKind `json:"kind"`
 	X       float64   `json:"x,omitempty"`
@@ -107,6 +111,10 @@ type InputEvent struct {
 	WheelDY int       `json:"wheelDy,omitempty"`
 	KeyCode uint16    `json:"keyCode,omitempty"`
 	Mods    uint32    `json:"mods,omitempty"`
+	// DeltaX/DeltaY carry relative mouse motion for InputMouseRelative,
+	// in mouse counts after viewer-side sensitivity scaling. Monitor is unused.
+	DeltaX int32 `json:"deltaX,omitempty"`
+	DeltaY int32 `json:"deltaY,omitempty"`
 	// Monitor identifies which display the normalized coordinates refer to.
 	Monitor int    `json:"monitor,omitempty"`
 	Seq     uint64 `json:"seq,omitempty"`

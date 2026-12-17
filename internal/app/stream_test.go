@@ -236,9 +236,10 @@ func TestViewerClearsWhenHostStops(t *testing.T) {
 
 // fakeInjector records what the host applied.
 type fakeInjector struct {
-	mu   sync.Mutex
-	got  []string
-	sets [][]input.Screen
+	mu       sync.Mutex
+	got      []string
+	sets     [][]input.Screen
+	relative [][2]int
 }
 
 func (f *fakeInjector) SetScreens(s []input.Screen) {
@@ -251,6 +252,20 @@ func (f *fakeInjector) Move(int, float64, float64) error { f.record("move"); ret
 func (f *fakeInjector) Button(input.Button, bool) error  { f.record("button"); return nil }
 func (f *fakeInjector) Wheel(int, int) error             { f.record("wheel"); return nil }
 func (f *fakeInjector) Key(uint16, bool, uint32) error   { f.record("key"); return nil }
+
+func (f *fakeInjector) MoveRelative(dx, dy int) error {
+	f.mu.Lock()
+	f.got = append(f.got, "relative")
+	f.relative = append(f.relative, [2]int{dx, dy})
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeInjector) relativeDeltas() [][2]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][2]int(nil), f.relative...)
+}
 
 func (f *fakeInjector) record(kind string) {
 	f.mu.Lock()
@@ -320,6 +335,74 @@ func TestRemoteInputRoundTrip(t *testing.T) {
 	}
 	if !viewerSvc.Status().ViewerConnected {
 		t.Fatal("disabling input must not drop the session")
+	}
+}
+
+// TestRemoteRelativeInputRoundTrip covers protocol negotiation and the whole
+// relative-mouse path: host capability, viewer tracking, and injection.
+func TestRemoteRelativeInputRoundTrip(t *testing.T) {
+	hostSvc := newTestService(t)
+	viewerSvc := newTestService(t)
+
+	inj := &fakeInjector{}
+	hostSvc.newInjector = func() (input.Injector, error) { return inj, nil }
+
+	code, err := hostSvc.StartHost(0)
+	if err != nil {
+		t.Fatalf("start host: %v", err)
+	}
+	if err := viewerSvc.Connect(hostSvc.host.Addr().String(), code); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	if !viewerSvc.RemoteStats().RelativeMouse {
+		t.Fatal("host with injector did not advertise relative mouse")
+	}
+	v := viewerSvc.currentViewer()
+	if v == nil || !v.Supports(protocol.CapRelativeMouse) {
+		t.Fatal("viewer did not retain the host capability bits")
+	}
+
+	if err := viewerSvc.SendInput(protocol.InputEvent{Kind: protocol.InputMouseRelative, DeltaX: -17, DeltaY: 42}); err != nil {
+		t.Fatalf("send relative input: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && len(inj.relativeDeltas()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := inj.relativeDeltas()
+	if len(got) != 1 || got[0] != [2]int{-17, 42} {
+		t.Fatalf("relative deltas = %v, want [[-17 42]]", got)
+	}
+
+	if err := viewerSvc.Disconnect(); err != nil {
+		t.Fatalf("disconnect: %v", err)
+	}
+	if viewerSvc.RemoteStats().RelativeMouse {
+		t.Fatal("RelativeMouse stayed true after disconnect")
+	}
+}
+
+// TestRelativeMouseCapabilityRequiresInjector checks that a host without an
+// injector does not advertise relative mouse support.
+func TestRelativeMouseCapabilityRequiresInjector(t *testing.T) {
+	hostSvc := newTestService(t)
+	viewerSvc := newTestService(t)
+	hostSvc.newInjector = func() (input.Injector, error) { return nil, input.ErrUnsupported }
+
+	code, err := hostSvc.StartHost(0)
+	if err != nil {
+		t.Fatalf("start host: %v", err)
+	}
+	if err := viewerSvc.Connect(hostSvc.host.Addr().String(), code); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	if viewerSvc.RemoteStats().RelativeMouse {
+		t.Fatal("host without injector advertised relative mouse")
+	}
+	if v := viewerSvc.currentViewer(); v == nil || v.Supports(protocol.CapRelativeMouse) {
+		t.Fatal("viewer should not support relative mouse without host capability")
 	}
 }
 

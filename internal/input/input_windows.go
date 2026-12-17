@@ -28,6 +28,7 @@ const (
 	inputMouse    = 0
 	inputKeyboard = 1
 
+	mouseMove       = 0x0001
 	mouseLeftDown   = 0x0002
 	mouseLeftUp     = 0x0004
 	mouseRightDown  = 0x0008
@@ -159,6 +160,18 @@ func (i *windowsInjector) Move(monitorID int, x, y float64) error {
 		return fmt.Errorf("input: SetCursorPos(%d,%d): %w", px, py, err)
 	}
 	return nil
+}
+
+// MoveRelative injects a signed relative mouse movement via
+// SendInput(MOUSEEVENTF_MOVE). It deliberately does not reposition the cursor:
+// this matches Sunshine's Windows relative-mouse path and avoids injecting a
+// large fake delta into programs that track cursor movement.
+func (i *windowsInjector) MoveRelative(dx, dy int) error {
+	if dx == 0 && dy == 0 {
+		return nil
+	}
+	dx, dy = ClampRelativeDelta(dx, dy)
+	return i.sendMouse(int32(dx), int32(dy), 0, mouseMove)
 }
 
 func (i *windowsInjector) Button(btn Button, down bool) error {

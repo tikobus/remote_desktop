@@ -61,6 +61,7 @@ type Viewer struct {
 	fingerprint string
 	addr        string
 	peerName    string
+	peerCaps    uint32
 	manager     *session.Manager
 	onFrame     func(protocol.VideoFrameHeader, []byte)
 	onClipboard func(text string)
@@ -105,6 +106,7 @@ func Connect(opts Options) (*Viewer, error) {
 		fingerprint: fingerprint,
 		addr:        opts.Addr,
 		peerName:    res.PeerName,
+		peerCaps:    res.PeerCaps,
 		manager:     opts.Manager,
 		onFrame:     opts.OnFrame,
 		onClipboard: opts.OnClipboard,
@@ -155,6 +157,12 @@ func (v *Viewer) Fingerprint() string { return v.fingerprint }
 
 // PeerName is the host's advertised device name.
 func (v *Viewer) PeerName() string { return v.peerName }
+
+// PeerCapabilities returns the capability bitmask advertised by the host.
+func (v *Viewer) PeerCapabilities() uint32 { return v.peerCaps }
+
+// Supports reports whether the host advertised the given capability bit.
+func (v *Viewer) Supports(capability uint32) bool { return v.peerCaps&capability != 0 }
 
 // Latency is the most recent round-trip time.
 func (v *Viewer) Latency() time.Duration { return time.Duration(v.latencyNS.Load()) }

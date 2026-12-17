@@ -42,10 +42,34 @@ type ScreenAware interface {
 	SetScreens(screens []Screen)
 }
 
+// MaxRelativeDelta bounds one relative mouse injection per axis, protecting
+// the host from malformed or hostile events that would jump the camera.
+const MaxRelativeDelta = 4096
+
+// ClampRelativeDelta limits a relative mouse delta to ±MaxRelativeDelta per
+// axis. It is pure so the bounds logic can be tested on any platform even
+// though the only injector implementation is Windows-only.
+func ClampRelativeDelta(dx, dy int) (int, int) {
+	return clampDelta(dx), clampDelta(dy)
+}
+
+func clampDelta(v int) int {
+	if v > MaxRelativeDelta {
+		return MaxRelativeDelta
+	}
+	if v < -MaxRelativeDelta {
+		return -MaxRelativeDelta
+	}
+	return v
+}
+
 // Injector applies remote input events to the local machine.
 type Injector interface {
 	// Move moves the cursor to normalized (x,y) on monitorID.
 	Move(monitorID int, x, y float64) error
+	// MoveRelative injects a signed relative mouse movement (positive X right,
+	// positive Y down). It is used by mouse-look / camera rotation mode.
+	MoveRelative(dx, dy int) error
 	// Button presses or releases a mouse button.
 	Button(btn Button, down bool) error
 	// Wheel scrolls by dx, dy.

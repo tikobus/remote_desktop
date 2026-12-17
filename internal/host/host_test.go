@@ -278,6 +278,11 @@ func (r *recordInjector) Move(monitorID int, x, y float64) error {
 	return nil
 }
 
+func (r *recordInjector) MoveRelative(dx, dy int) error {
+	r.add(recordedInput{kind: "relative", dx: dx, dy: dy})
+	return nil
+}
+
 func (r *recordInjector) Button(btn input.Button, down bool) error {
 	r.add(recordedInput{kind: "button", button: int(btn), down: down})
 	return nil
@@ -362,6 +367,73 @@ func TestHostAppliesRemoteInput(t *testing.T) {
 	}
 	if got[3].kind != "key" || got[3].keyCode != 0x41 || !got[3].down {
 		t.Fatalf("key = %+v", got[3])
+	}
+}
+
+func TestHostAppliesRelativeMouseAndIgnoresUnknownKinds(t *testing.T) {
+	inj := newRecordInjector()
+	ident, err := transport.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+	h, err := Start(Options{
+		Version:      "test",
+		DeviceName:   "host-pc",
+		Platform:     "windows/amd64",
+		Capabilities: protocol.CapVideo | protocol.CapRelativeMouse,
+		Addr:         "127.0.0.1:0",
+		Code:         "123456",
+		Identity:     ident,
+		Manager:      session.NewManager(),
+		Injector:     inj,
+	})
+	if err != nil {
+		t.Fatalf("start host: %v", err)
+	}
+	t.Cleanup(func() { h.Close() })
+
+	v, err := viewer.Connect(viewer.Options{
+		Version:    "test",
+		DeviceName: "viewer-pc",
+		Platform:   "windows/amd64",
+		Addr:       h.Addr().String(),
+		Code:       "123456",
+		Manager:    session.NewManager(),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = v.Close() })
+
+	if !v.Supports(protocol.CapRelativeMouse) {
+		t.Fatalf("viewer peer caps = %#x, want CapRelativeMouse", v.PeerCapabilities())
+	}
+	if err := v.SendInput(protocol.InputEvent{Kind: protocol.InputMouseRelative, DeltaX: -17, DeltaY: 42}); err != nil {
+		t.Fatalf("send relative: %v", err)
+	}
+	if err := v.SendInput(protocol.InputEvent{Kind: protocol.InputKind(99)}); err != nil {
+		t.Fatalf("send unknown kind: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := h.InputStats()
+		if len(inj.list()) >= 1 && st.Ignored >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	got := inj.list()
+	if len(got) != 1 {
+		t.Fatalf("injected %d events, want 1: %+v", len(got), got)
+	}
+	if got[0].kind != "relative" || got[0].dx != -17 || got[0].dy != 42 {
+		t.Fatalf("relative = %+v", got[0])
+	}
+	st := h.InputStats()
+	if st.Injected != 1 || st.Ignored != 1 || st.Errors != 0 {
+		t.Fatalf("input stats = %+v", st)
 	}
 }
 

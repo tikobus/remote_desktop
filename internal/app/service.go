@@ -144,6 +144,8 @@ type RemoteStats struct {
 	LastError    string  `json:"lastError"`
 	MonitorID    int     `json:"monitorId"`
 	DecodeTarget string  `json:"decodeTarget"`
+	// RelativeMouse reports whether the host advertised CapRelativeMouse.
+	RelativeMouse bool `json:"relativeMouse"`
 	// Monitors is the host's display list, empty until the host sends it.
 	Monitors []protocol.Monitor `json:"monitors"`
 }
@@ -377,12 +379,12 @@ func (s *Service) RemotePreviewURL() string {
 
 // RemoteStats returns inbound stream statistics.
 func (s *Service) RemoteStats() RemoteStats {
+	v := s.currentViewer()
 	s.remoteMu.Lock()
 	defer s.remoteMu.Unlock()
 	st := s.remoteStats
-	s.vwMu.Lock()
-	st.Connected = s.viewer != nil
-	s.vwMu.Unlock()
+	st.Connected = v != nil
+	st.RelativeMouse = v != nil && v.Supports(protocol.CapRelativeMouse)
 	return st
 }
 
@@ -907,7 +909,7 @@ func (s *Service) StartHost(port int) (string, error) {
 
 	caps := protocol.CapVideo | protocol.CapMultiMon | protocol.CapClipboard
 	if s.injector() != nil {
-		caps |= protocol.CapInput
+		caps |= protocol.CapInput | protocol.CapRelativeMouse
 	}
 	h, err := host.Start(host.Options{
 		Version:         Version,

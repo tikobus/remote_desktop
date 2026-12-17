@@ -436,6 +436,11 @@ func (h *Host) handleInput(payload []byte) {
 		err = h.opts.Injector.Wheel(ev.WheelDX, ev.WheelDY)
 	case protocol.InputKey:
 		err = h.opts.Injector.Key(ev.KeyCode, ev.Down, ev.Mods)
+	case protocol.InputMouseRelative:
+		err = h.opts.Injector.MoveRelative(int(ev.DeltaX), int(ev.DeltaY))
+	default:
+		h.inputStats.record(func(c *inputCounters) { c.ignored++ })
+		return
 	}
 	if err != nil {
 		h.recordInjectError(err)

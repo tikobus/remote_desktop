@@ -77,6 +77,11 @@ export interface RemoteStats {
     "decodeTarget": string;
 
     /**
+     * RelativeMouse reports whether the host advertised CapRelativeMouse.
+     */
+    "relativeMouse": boolean;
+
+    /**
      * Monitors is the host's display list, empty until the host sends it.
      */
     "monitors": protocol$0.Monitor[] | null;

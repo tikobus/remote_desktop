@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Service } from '../bindings/github.com/mogu/remotedesk/internal/app'
 import type { RemoteStats, Status } from '../bindings/github.com/mogu/remotedesk/internal/app'
 import { useRemoteInput } from './input'
@@ -6,6 +6,7 @@ import { Pill, s } from './ui'
 
 const emptyStats: RemoteStats = {
   connected: false,
+  relativeMouse: false,
   width: 0,
   height: 0,
   fps: 0,
@@ -17,6 +18,45 @@ const emptyStats: RemoteStats = {
   monitorId: 0,
   decodeTarget: '',
   monitors: [],
+}
+
+const SENS_KEY = 'remotedesk.lookSensitivity'
+const MIN_SENS = 0.2
+const MAX_SENS = 3
+
+type LockFlavor = '' | 'raw' | 'plain'
+
+function loadSensitivity(): number {
+  try {
+    const raw = window.localStorage.getItem(SENS_KEY)
+    if (raw) {
+      const n = Number(raw)
+      if (Number.isFinite(n)) return Math.min(MAX_SENS, Math.max(MIN_SENS, n))
+    }
+  } catch {
+    // Storage can be unavailable; fall back to the default.
+  }
+  return 1
+}
+
+function isPromise(x: unknown): x is Promise<void> {
+  return typeof (x as { then?: unknown } | null)?.then === 'function'
+}
+
+// requestPointerLock with raw movement preferred and plain pointer lock as the
+// fallback for WebView2 builds that reject unadjustedMovement. Older engines
+// return undefined instead of a promise, hence the runtime then-check.
+async function lockPointer(el: HTMLElement): Promise<LockFlavor> {
+  try {
+    const res: unknown = el.requestPointerLock({ unadjustedMovement: true })
+    if (isPromise(res)) await res
+    return 'raw'
+  } catch {
+    // Fall through to the no-argument call below.
+  }
+  const res: unknown = el.requestPointerLock()
+  if (isPromise(res)) await res
+  return 'plain'
 }
 
 // ViewerPanel is the控制端 role: it dials another RemoteDesk host, then renders
@@ -32,6 +72,11 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
   const [stats, setStats] = useState<RemoteStats>(emptyStats)
   const [streamKey, setStreamKey] = useState(0)
   const [focused, setFocused] = useState(false)
+  const [lookMode, setLookMode] = useState(false)
+  const [lockFlavor, setLockFlavor] = useState<LockFlavor>('')
+  const [sensitivity, setSensitivity] = useState(loadSensitivity)
+  const [lookError, setLookError] = useState('')
+  const surfaceRef = useRef<HTMLDivElement | null>(null)
 
   const connected = status?.viewerConnected ?? false
   const remoteUrl = status?.remotePreviewUrl ?? ''
@@ -70,10 +115,58 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
     }
   }, [connected])
 
+  // Track pointer lock state; Esc exits lock in the browser and fires this
+  // event, as do exitPointerLock() and window/visibility teardown.
+  useEffect(() => {
+    const onLockChange = () => {
+      const locked = document.pointerLockElement === surfaceRef.current
+      setLookMode(locked)
+      if (locked) {
+        setLookError('')
+      } else {
+        setLockFlavor('')
+      }
+    }
+    const onLockError = () => {
+      setLookError('无法捕获鼠标（Pointer Lock 被拒绝）。请确认窗口在前台后重试。')
+    }
+    document.addEventListener('pointerlockchange', onLockChange)
+    document.addEventListener('pointerlockerror', onLockError)
+    return () => {
+      document.removeEventListener('pointerlockchange', onLockChange)
+      document.removeEventListener('pointerlockerror', onLockError)
+      if (document.pointerLockElement) document.exitPointerLock()
+    }
+  }, [])
+
+  // Persist the look sensitivity across sessions.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SENS_KEY, String(sensitivity))
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [sensitivity])
+
+  const enterLookMode = useCallback(async () => {
+    const el = surfaceRef.current
+    if (!el) return
+    setLookError('')
+    el.focus()
+    try {
+      const flavor = await lockPointer(el)
+      setLockFlavor(flavor)
+    } catch (e) {
+      setLockFlavor('')
+      setLookError(`无法进入视角模式：${String(e)}`)
+    }
+  }, [])
+
   const connect = useCallback(async () => {
     setBusy(true)
     setError('')
     setNotice('')
+    setLookError('')
     try {
       await Service.Connect(addr.trim(), code.trim())
       setNotice('已连接')
@@ -98,6 +191,7 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
 
   const disconnect = useCallback(async () => {
     setBusy(true)
+    setLookError('')
     try {
       await Service.Disconnect()
       setNotice('已断开')
@@ -126,7 +220,31 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
   const since = stats.lastFrameMs > 0 ? Date.now() - stats.lastFrameMs : -1
   const stalled = connected && (!stats.frames || since > 3000)
   const live = connected && stats.frames > 0
-  const remoteInput = useRemoteInput(stats.monitorId, live)
+
+  // Connection loss (or switching away from a live frame) must release the
+  // pointer so the user is not trapped in a dead look mode.
+  useEffect(() => {
+    if (!live && document.pointerLockElement) document.exitPointerLock()
+  }, [live])
+
+  // Blur and hidden-tab teardown for pointer lock.
+  useEffect(() => {
+    if (!lookMode) return
+    const exit = () => {
+      if (document.pointerLockElement) document.exitPointerLock()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') exit()
+    }
+    window.addEventListener('blur', exit)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('blur', exit)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [lookMode])
+
+  const remoteInput = useRemoteInput(stats.monitorId, live, { enabled: lookMode, sensitivity })
 
   return (
     <div style={s.grid}>
@@ -167,7 +285,7 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
         {notice && !error && <div style={s.ok}>{notice}</div>}
 
         {connected && (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12 }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
             <button
               style={{ ...s.btnOff, padding: '5px 10px', fontSize: 12 }}
               onClick={() => void testRemoteInput()}
@@ -177,6 +295,54 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
             </button>
           </div>
         )}
+
+        {connected && live && (
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
+            <button
+              style={{
+                ...(lookMode ? s.btn : s.btnOff),
+                padding: '5px 10px',
+                fontSize: 12,
+                ...(!stats.relativeMouse ? s.btnDisabled : {}),
+              }}
+              onClick={() => {
+                if (lookMode) {
+                  if (document.pointerLockElement) document.exitPointerLock()
+                } else {
+                  void enterLookMode()
+                }
+              }}
+              disabled={!stats.relativeMouse}
+              title={
+                stats.relativeMouse
+                  ? '进入视角模式：捕获鼠标，移动鼠标转动对端镜头；按 Esc 或 Ctrl+Alt+Shift 退出'
+                  : '被控端不支持相对鼠标视角模式'
+              }
+            >
+              {lookMode ? '视角模式中' : '视角模式'}
+            </button>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#9aa6c0' }}>
+              灵敏度
+              <input
+                type="range"
+                min={MIN_SENS}
+                max={MAX_SENS}
+                step={0.05}
+                value={sensitivity}
+                onChange={(e) => setSensitivity(Number(e.target.value))}
+                style={{ width: 120 }}
+              />
+              <span style={{ fontVariantNumeric: 'tabular-nums', minWidth: 32 }}>
+                {sensitivity.toFixed(2)}
+              </span>
+            </label>
+            {!stats.relativeMouse && (
+              <span style={{ ...s.key, fontSize: 12 }}>被控端不支持相对鼠标视角模式</span>
+            )}
+          </div>
+        )}
+
+        {lookError && <div style={s.err}>{lookError}</div>}
 
         {connected && monitors.length > 1 && (
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 12, flexWrap: 'wrap' }}>
@@ -208,6 +374,7 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
           {connected && remoteUrl && stats.frames > 0 ? (
             <div
               {...remoteInput}
+              ref={surfaceRef}
               onFocus={() => setFocused(true)}
               onBlur={() => {
                 setFocused(false)
@@ -218,7 +385,8 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
                 maxHeight: 'none',
                 padding: 0,
                 overflow: 'hidden',
-                cursor: 'crosshair',
+                position: 'relative',
+                cursor: lookMode ? 'none' : 'crosshair',
                 outline: focused ? '2px solid #4a7cff' : '2px solid transparent',
                 outlineOffset: 2,
                 touchAction: 'none',
@@ -232,6 +400,31 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
                 alt="remote screen"
                 draggable={false}
               />
+              {lookMode && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    padding: '8px 12px',
+                    background: 'rgba(4,5,10,0.82)',
+                    borderBottom: '1px solid rgba(74,124,255,0.4)',
+                    color: '#dfe6ff',
+                    fontSize: 12,
+                    lineHeight: 1.5,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  视角模式：移动鼠标转动视角，按 <b>Esc</b> 或 <b>Ctrl+Alt+Shift</b> 退出（Esc
+                  不会发送到对端；要打开游戏菜单请退出后再按一次 Esc）。
+                  {lockFlavor === 'plain' && (
+                    <div style={{ color: '#ffd166' }}>
+                      当前环境不支持原始位移，已回退普通 Pointer Lock，系统鼠标加速可能影响手感。
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div style={s.placeholder}>
@@ -246,9 +439,11 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
 
         {live && (
           <div style={{ ...s.hint, marginTop: 8 }}>
-            {focused
-              ? '已接管键鼠：点击画面即可操作对端。按 Ctrl+Alt+Del 无法发送（Windows 保留给本地）。'
-              : '点一下画面即可接管键鼠。'}
+            {lookMode
+              ? '视角模式：鼠标已被捕获，移动鼠标转动视角；按 Esc 或 Ctrl+Alt+Shift 退出。'
+              : focused
+                ? '已接管键鼠：点击画面即可操作对端。按 Ctrl+Alt+Del 无法发送（Windows 保留给本地）。'
+                : '点一下画面即可接管键鼠。'}
           </div>
         )}
 
@@ -289,6 +484,12 @@ export default function ViewerPanel({ status, onChange }: { status: Status | nul
               : status?.clipboardEnabled
                 ? `同步中 · ${status?.clipboardSynced ?? 0} 次`
                 : '已关闭'}
+          </span>
+        </div>
+        <div style={s.row}>
+          <span style={s.key}>相对鼠标</span>
+          <span style={s.val}>
+            {connected ? (stats.relativeMouse ? '支持' : '被控端不支持') : '—'}
           </span>
         </div>
         <div style={s.row}>

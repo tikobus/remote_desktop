@@ -49,6 +49,10 @@ type Options struct {
 	// OnSessionChange reports how many viewers are connected after every
 	// connect/disconnect. The service uses it to start streaming on demand.
 	OnSessionChange func(active int)
+	// OnRequestKeyFrame is called when a viewer asks for a full frame (right
+	// after connecting or after it lost its reference frame). It runs on the
+	// viewer's read goroutine and must not block.
+	OnRequestKeyFrame func()
 }
 
 // Host is a running listener.
@@ -186,19 +190,23 @@ func (h *Host) ActiveSessions() int {
 // BroadcastVideo sends one encoded frame to every connected viewer. Viewers
 // that cannot keep up skip frames instead of slowing the capture loop down.
 func (h *Host) BroadcastVideo(hdr protocol.VideoFrameHeader, jpeg []byte) {
-	payload, err := protocol.EncodeVideoFrame(hdr, jpeg)
-	if err != nil {
-		log.Printf("host: encode video header: %v", err)
-		return
-	}
-	frame := protocol.Frame{Type: protocol.MsgVideoFrame, Payload: payload}
-
 	h.mu.Lock()
 	clients := make([]*client, 0, len(h.clients))
 	for _, c := range h.clients {
 		clients = append(clients, c)
 	}
 	h.mu.Unlock()
+	if len(clients) == 0 {
+		// Avoid building and copying the payload when nobody is watching.
+		return
+	}
+
+	payload, err := protocol.EncodeVideoFrame(hdr, jpeg)
+	if err != nil {
+		log.Printf("host: encode video header: %v", err)
+		return
+	}
+	frame := protocol.Frame{Type: protocol.MsgVideoFrame, Payload: payload}
 
 	for _, c := range clients {
 		c.sendVideo(frame)
@@ -513,6 +521,10 @@ func (h *Host) readLoop(c *transport.Conn) {
 			h.handleClipboard(f.Payload)
 		case protocol.MsgSelectMonitor:
 			h.handleSelectMonitor(f.Payload)
+		case protocol.MsgRequestKeyFrame:
+			if h.opts.OnRequestKeyFrame != nil {
+				h.opts.OnRequestKeyFrame()
+			}
 		case protocol.MsgVideoFrame:
 			// The host never receives video.
 		case protocol.MsgDisconnect:

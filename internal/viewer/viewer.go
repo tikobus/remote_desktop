@@ -126,6 +126,8 @@ func Connect(opts Options) (*Viewer, error) {
 	v.wg.Add(2)
 	go v.readLoop()
 	go v.pingLoop()
+	// Start from a full frame: tile updates are relative to the previous frame.
+	_ = v.RequestKeyFrame()
 	return v, nil
 }
 
@@ -188,6 +190,17 @@ func (v *Viewer) SelectMonitor(monitorID int) error {
 	default:
 	}
 	return v.conn.WriteJSONWithin(protocol.MsgSelectMonitor, protocol.SelectMonitor{MonitorID: monitorID}, inputWriteTimeout)
+}
+
+// RequestKeyFrame asks the host to send a full frame. The viewer calls it on
+// connect and whenever a tile patch cannot be applied to its local canvas.
+func (v *Viewer) RequestKeyFrame() error {
+	select {
+	case <-v.done:
+		return ErrNotConnected
+	default:
+	}
+	return v.conn.WriteJSONWithin(protocol.MsgRequestKeyFrame, struct{}{}, inputWriteTimeout)
 }
 
 // SendClipboard forwards copied text to the host.

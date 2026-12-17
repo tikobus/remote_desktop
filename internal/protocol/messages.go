@@ -62,15 +62,27 @@ type Disconnect struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// Video frame codecs carried in VideoFrameHeader.Codec.
+const (
+	// CodecJPEG is one complete JPEG image in the payload.
+	CodecJPEG = "jpeg"
+	// CodecJPEGTiles is a set of JPEG tiles packed with PackTiles. It carries
+	// only the regions that changed since an earlier frame.
+	CodecJPEGTiles = "jpeg-tiles"
+	// CodecIdle has an empty payload and tells the viewer no pixels changed.
+	CodecIdle = "idle"
+)
+
 // VideoFrameHeader precedes raw encoded frame bytes in a MsgVideoFrame payload.
 // Layout: [header JSON length u32][header JSON][encoded bytes].
 type VideoFrameHeader struct {
 	MonitorID   int    `json:"monitorId"`
-	Codec       string `json:"codec"` // "jpeg", "webp", "h264"...
+	Codec       string `json:"codec"` // CodecJPEG, CodecJPEGTiles, CodecIdle, ...
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
 	TimestampNS int64  `json:"timestampNs"`
 	KeyFrame    bool   `json:"keyFrame"`
+	Seq         uint64 `json:"seq,omitempty"`
 }
 
 // InputKind enumerates remote input event kinds.

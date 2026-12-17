@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -517,5 +518,52 @@ func TestMonitorsPushedAfterConnect(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("display list was not pushed to the connected viewer")
+	}
+}
+
+// TestHostForwardsKeyFrameRequests verifies that the viewer's initial keyframe
+// request and later explicit requests reach the host callback, and that a
+// closed viewer reports ErrNotConnected instead of writing to a dead socket.
+func TestHostForwardsKeyFrameRequests(t *testing.T) {
+	reqs := make(chan struct{}, 8)
+	h, _ := newHostWith(t, "123456", func(o *Options) {
+		o.OnRequestKeyFrame = func() {
+			select {
+			case reqs <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	v, err := viewer.Connect(viewer.Options{
+		Version: "test",
+		Addr:    h.Addr().String(),
+		Code:    "123456",
+		Manager: session.NewManager(),
+	})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	waitReq := func(desc string) {
+		t.Helper()
+		select {
+		case <-reqs:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+	}
+	waitReq("initial keyframe request")
+
+	if err := v.RequestKeyFrame(); err != nil {
+		t.Fatalf("request keyframe: %v", err)
+	}
+	waitReq("explicit keyframe request")
+
+	if err := v.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := v.RequestKeyFrame(); !errors.Is(err, viewer.ErrNotConnected) {
+		t.Fatalf("RequestKeyFrame after close = %v, want ErrNotConnected", err)
 	}
 }

@@ -14,7 +14,7 @@ func TestPreviewOptionsNormalized(t *testing.T) {
 		{
 			name: "defaults",
 			in:   PreviewOptions{},
-			want: PreviewOptions{MonitorID: 0, Quality: 65, Scale: 1, TargetFPS: 15},
+			want: PreviewOptions{MonitorID: 0, Quality: 65, Scale: 1, TargetFPS: 30},
 		},
 		{
 			name: "clamps",

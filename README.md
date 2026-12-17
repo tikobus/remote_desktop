@@ -229,6 +229,10 @@ go test ./internal/... -race
 
 覆盖：协议帧与视频帧编解码、配对码、JPEG 编码、预览 Hub 与回环媒体服务器、TLS 指纹校验、Host↔Viewer 握手（错误配对码/空配对码/主动断开）、`Service` 端到端连接、远程输入端到端（模拟注入器验证鼠标/按键/滚轮落点与暂停开关）、**远程画面端到端**（假采集器 → 编码 → TLS → 控制端 Hub → MJPEG 端点）、按需起流与断开自动停流、宿主消失后控制端状态回收、**剪贴板端到端**（内存剪贴板双向同步、关闭开关后不外泄、连接前文本不补发、无回声循环）。
 
+## 致谢
+
+感谢 [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) 的开源实现，本项目的远程画面传输与视频流优化参考了它的设计思路。
+
 ## 说明
 
 - `go build ./...` 会尝试编译 `build/ios` 等平台辅助包而报错，这是模板目录所致；请使用 `wails3 task build` 或 `go build .`。

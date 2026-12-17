@@ -44,6 +44,7 @@ const (
 	MsgDisconnect
 	MsgMonitors
 	MsgSelectMonitor
+	MsgRequestKeyFrame
 )
 
 func (t MessageType) String() string {
@@ -76,6 +77,8 @@ func (t MessageType) String() string {
 		return "MONITORS"
 	case MsgSelectMonitor:
 		return "SELECT_MONITOR"
+	case MsgRequestKeyFrame:
+		return "REQUEST_KEY_FRAME"
 	default:
 		return fmt.Sprintf("UNKNOWN(%d)", uint8(t))
 	}

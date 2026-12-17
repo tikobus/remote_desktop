@@ -7,9 +7,9 @@ import { Pill, s } from './ui'
 type Preset = { label: string; quality: number; scale: number; fps: number }
 
 const presets: Preset[] = [
-  { label: '流畅 720p', quality: 55, scale: 0.66, fps: 20 },
-  { label: '均衡 1080p', quality: 65, scale: 1, fps: 15 },
-  { label: '清晰 1080p', quality: 85, scale: 1, fps: 10 },
+  { label: '流畅 720p', quality: 55, scale: 0.66, fps: 30 },
+  { label: '均衡 1080p', quality: 65, scale: 1, fps: 30 },
+  { label: '清晰 1080p', quality: 85, scale: 1, fps: 20 },
 ]
 
 // PreviewPanel shows the local capture loop, which is also the source the host
@@ -148,6 +148,10 @@ export default function PreviewPanel({ status }: { status: Status | null }) {
           <span style={s.val}>{stats?.fps ? stats.fps.toFixed(1) + ' fps' : '—'}</span>
         </div>
         <div style={s.row}>
+          <span style={s.key}>画质</span>
+          <span style={s.val}>{stats?.quality ? `Q${stats.quality}` : '—'}</span>
+        </div>
+        <div style={s.row}>
           <span style={s.key}>分辨率</span>
           <span style={s.val}>{stats?.width ? `${stats.width}×${stats.height}` : '—'}</span>
         </div>
@@ -169,8 +173,12 @@ export default function PreviewPanel({ status }: { status: Status | null }) {
           <span style={s.key}>累计帧数</span>
           <span style={s.val}>{stats?.frames ?? 0}</span>
         </div>
+        <div style={s.row}>
+          <span style={s.key}>静止跳过</span>
+          <span style={s.val}>{stats?.skipped ?? 0}</span>
+        </div>
         <div style={s.hint}>
-          采集走 GDI BitBlt，编码走 JPEG；预览帧经 127.0.0.1 独立媒体服务器直送 UI。M3 会把同一路帧推给远程观看端。
+          采集走 GDI BitBlt，仅编码变化区域（tile 差分 + 静止跳过）；预览帧经 127.0.0.1 独立媒体服务器直送 UI，远程观看端复用同一路差分帧。
         </div>
       </div>
     </div>

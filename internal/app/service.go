@@ -103,7 +103,7 @@ func (o PreviewOptions) normalized() PreviewOptions {
 		o.Scale = 1
 	}
 	if o.TargetFPS <= 0 {
-		o.TargetFPS = 15
+		o.TargetFPS = 30
 	}
 	if o.TargetFPS > 60 {
 		o.TargetFPS = 60
@@ -121,8 +121,14 @@ type PreviewStats struct {
 	CaptureMS float64 `json:"captureMs"`
 	EncodeMS  float64 `json:"encodeMs"`
 	Frames    uint64  `json:"frames"`
-	LastBytes int     `json:"lastBytes"`
-	LastError string  `json:"lastError"`
+	// Skipped counts captures whose pixels were identical to the previous
+	// frame, so only a tiny diff ran and no JPEG was produced.
+	Skipped uint64 `json:"skipped"`
+	// Quality is the JPEG quality currently used; adaptive throttling may lower
+	// it below the requested value while a viewer is bandwidth constrained.
+	Quality   int    `json:"quality"`
+	LastBytes int    `json:"lastBytes"`
+	LastError string `json:"lastError"`
 }
 
 // RemoteStats reports the health of the inbound video stream.
@@ -184,6 +190,9 @@ type Service struct {
 
 	hostMu sync.Mutex
 	host   *host.Host
+	// forceFull asks the next previewLoop iteration to send a full frame so a
+	// viewer that requested a key frame (or lost sync) can resynchronise.
+	forceFull atomic.Bool
 	// inputOn mirrors host.SetInputEnabled so Status can report it without
 	// taking the host lock on every poll.
 	inputOn atomic.Bool
@@ -216,6 +225,13 @@ type Service struct {
 	remoteStats  RemoteStats
 	remoteWindow time.Time
 	remoteFrames uint64
+	// remoteComp rebuilds full frames from tile patches on the viewer side.
+	remoteComp     *encode.Compositor
+	remotePatches  []encode.TilePatch
+	remoteNeedFull bool
+	remoteHaveSeq  bool
+	remoteSeq      uint64
+	lastKeyReq     time.Time
 }
 
 // NewService constructs the Wails service. Passing a nil hub creates a private
@@ -491,11 +507,14 @@ func (s *Service) dropViewer(p *viewer.Viewer) {
 		return
 	}
 	s.vwMu.Lock()
-	if s.viewer == p {
+	matched := s.viewer == p
+	if matched {
 		s.viewer = nil
 	}
 	s.vwMu.Unlock()
-	s.resetRemoteStats()
+	if matched {
+		s.resetRemoteStats()
+	}
 }
 
 // resetRemoteStats zeroes the inbound stream counters so a later connection does
@@ -505,37 +524,164 @@ func (s *Service) resetRemoteStats() {
 	s.remoteStats = RemoteStats{}
 	s.remoteFrames = 0
 	s.remoteWindow = time.Time{}
+	s.remoteComp = nil
+	s.remotePatches = nil
+	s.remoteNeedFull = false
+	s.remoteHaveSeq = false
+	s.remoteSeq = 0
+	s.lastKeyReq = time.Time{}
 	s.remoteMu.Unlock()
 }
 
-// onRemoteFrame hands a received frame to the UI-facing hub. It runs on the
-// viewer read loop, so it must stay cheap: the hub copies the bytes once and
-// drops frames for subscribers that are behind.
-func (s *Service) onRemoteFrame(hdr protocol.VideoFrameHeader, jpeg []byte) {
-	s.remoteHub.Publish(preview.Frame{
-		JPEG:        jpeg,
-		Width:       hdr.Width,
-		Height:      hdr.Height,
-		TimestampNS: hdr.TimestampNS,
-	})
+// remoteComposeQuality is the JPEG quality used when the viewer re-encodes the
+// composited canvas for its local loopback MJPEG server.
+const remoteComposeQuality = 70
 
+// keyFrameRequestInterval throttles RequestKeyFrame messages when a viewer keeps
+// failing to apply tile patches.
+const keyFrameRequestInterval = 500 * time.Millisecond
+
+// onRemoteFrame hands a received frame to the UI-facing hub. It runs on the
+// viewer read loop, so it must stay cheap: full frames are forwarded without
+// decoding, and tile patches are composited onto the retained base frame.
+func (s *Service) onRemoteFrame(hdr protocol.VideoFrameHeader, data []byte) {
 	now := time.Now()
+	codec := hdr.Codec
+	if codec == "" {
+		codec = protocol.CodecJPEG // older peers omit the codec field
+	}
+
 	s.remoteMu.Lock()
-	s.remoteStats.Width = hdr.Width
-	s.remoteStats.Height = hdr.Height
-	s.remoteStats.MonitorID = hdr.MonitorID
-	s.remoteStats.Frames++
-	s.remoteStats.LastBytes = len(jpeg)
-	s.remoteStats.TotalBytes += uint64(len(jpeg))
+	if s.remoteComp == nil {
+		s.remoteComp = encode.NewCompositor(remoteComposeQuality)
+	}
+	var (
+		publishJPEG []byte
+		wireBytes   int
+		compErr     error
+		ignored     bool
+		gap         bool
+	)
+	// A dropped tile frame would leave stale regions on the canvas forever:
+	// every tile carries absolute pixels for its rect, but only relative to the
+	// previous frame. Sequence gaps (the host's video queue intentionally drops
+	// frames) are detected here and healed with a fresh full frame. Seq 0 is
+	// accepted for peers that do not fill it in and for repeated full frames.
+	if (codec == protocol.CodecJPEG || codec == protocol.CodecJPEGTiles) &&
+		s.remoteHaveSeq && hdr.Seq != 0 && hdr.Seq != s.remoteSeq+1 {
+		gap = true
+	}
+	switch codec {
+	case protocol.CodecIdle:
+		// Heartbeat: no pixels changed and nothing to publish.
+	case protocol.CodecJPEGTiles:
+		if gap {
+			ignored = true
+			s.remoteNeedFull = true
+			break
+		}
+		if s.remoteNeedFull {
+			ignored = true
+			break
+		}
+		wireBytes = len(data)
+		tiles, parts, err := protocol.UnpackTiles(data)
+		if err != nil {
+			compErr = err
+			s.remoteNeedFull = true
+			break
+		}
+		if cap(s.remotePatches) < len(tiles) {
+			s.remotePatches = make([]encode.TilePatch, len(tiles))
+		} else {
+			s.remotePatches = s.remotePatches[:len(tiles)]
+		}
+		for i, t := range tiles {
+			s.remotePatches[i] = encode.TilePatch{
+				Rect: encode.Rect{X: t.X, Y: t.Y, Width: t.Width, Height: t.Height},
+				Data: parts[i],
+			}
+		}
+		out, err := s.remoteComp.ApplyTiles(hdr.Width, hdr.Height, s.remotePatches)
+		if err != nil {
+			compErr = err
+			s.remoteNeedFull = true
+			break
+		}
+		publishJPEG = out
+		s.remoteSeq = hdr.Seq
+		s.remoteHaveSeq = true
+	case protocol.CodecJPEG:
+		wireBytes = len(data)
+		s.remoteComp.SetBase(data)
+		s.remoteNeedFull = false
+		s.remoteSeq = hdr.Seq
+		s.remoteHaveSeq = true
+		publishJPEG = data
+	default:
+		compErr = fmt.Errorf("unsupported video codec %q", hdr.Codec)
+	}
+	if ignored {
+		s.remoteMu.Unlock()
+		if gap {
+			s.requestKeyFrame()
+		}
+		return
+	}
+	if compErr != nil {
+		s.remoteStats.LastError = compErr.Error()
+		s.remoteMu.Unlock()
+		if codec == protocol.CodecJPEGTiles {
+			s.requestKeyFrame()
+		}
+		return
+	}
+	if len(publishJPEG) > 0 && s.remoteHub != nil {
+		s.remoteHub.Publish(preview.Frame{
+			JPEG:        publishJPEG,
+			Width:       hdr.Width,
+			Height:      hdr.Height,
+			TimestampNS: hdr.TimestampNS,
+		})
+	}
+	if codec != protocol.CodecIdle {
+		s.remoteStats.Width = hdr.Width
+		s.remoteStats.Height = hdr.Height
+		s.remoteStats.MonitorID = hdr.MonitorID
+		s.remoteStats.DecodeTarget = codec
+		s.remoteStats.Frames++
+		s.remoteStats.LastBytes = wireBytes
+		s.remoteStats.TotalBytes += uint64(wireBytes)
+		s.remoteFrames++
+	}
 	s.remoteStats.LastFrameMS = now.UnixMilli()
 	s.remoteStats.LastError = ""
-	s.remoteFrames++
 	if elapsed := now.Sub(s.remoteWindow); elapsed >= time.Second {
 		s.remoteStats.FPS = float64(s.remoteFrames) / elapsed.Seconds()
 		s.remoteFrames = 0
 		s.remoteWindow = now
 	}
 	s.remoteMu.Unlock()
+}
+
+// requestKeyFrame asks the connected host for a fresh full frame so tile
+// patches can be applied again. Repeated failures are throttled.
+func (s *Service) requestKeyFrame() {
+	now := time.Now()
+	s.remoteMu.Lock()
+	if !s.lastKeyReq.IsZero() && now.Sub(s.lastKeyReq) < keyFrameRequestInterval {
+		s.remoteMu.Unlock()
+		return
+	}
+	s.lastKeyReq = now
+	s.remoteMu.Unlock()
+
+	s.vwMu.Lock()
+	v := s.viewer
+	s.vwMu.Unlock()
+	if v != nil {
+		go func() { _ = v.RequestKeyFrame() }()
+	}
 }
 
 // injector lazily creates the platform injector. On platforms without one the
@@ -776,6 +922,9 @@ func (s *Service) StartHost(port int) (string, error) {
 		OnClipboard:     s.applyRemoteClipboard,
 		OnSelectMonitor: s.selectMonitor,
 		OnSessionChange: s.onHostSessions,
+		OnRequestKeyFrame: func() {
+			s.forceFull.Store(true)
+		},
 	})
 	if err != nil {
 		return "", err
@@ -967,9 +1116,10 @@ func (s *Service) StartPreview(opts PreviewOptions) error {
 	s.pvMu.Lock()
 	s.pvCancel = cancel
 	s.pvDone = done
-	s.pvStats = PreviewStats{Running: true, MonitorID: opts.MonitorID}
+	s.pvStats = PreviewStats{Running: true, MonitorID: opts.MonitorID, Quality: opts.Quality}
 	s.lastPreview = opts
 	s.pvMu.Unlock()
+	s.forceFull.Store(false)
 
 	go s.previewLoop(ctx, done, c, opts)
 	return nil
@@ -1028,13 +1178,37 @@ func (s *Service) stopPreview() {
 func (s *Service) previewLoop(ctx context.Context, done chan struct{}, c capture.Capturer, opts PreviewOptions) {
 	defer close(done)
 
-	enc := encode.NewJPEG(opts.Quality, opts.Scale)
+	enc := encode.NewDiffer(opts.Quality, opts.Scale)
+	baseQuality := opts.Quality
+	minQuality := baseQuality - 30
+	if minQuality < 40 {
+		minQuality = 40
+	}
+	if minQuality > baseQuality {
+		minQuality = baseQuality
+	}
+	curQuality := baseQuality
 	interval := time.Second / time.Duration(opts.TargetFPS)
 
+	const (
+		idleInterval = 500 * time.Millisecond
+		// targetBps is the soft bandwidth budget used to trim JPEG quality
+		// when a viewer is attached. Quality recovers once traffic drops.
+		targetBps     = 2_500_000.0 / 8.0 // 2.5 Mbps in bytes per second
+		adaptCooldown = 2 * time.Second
+	)
+
 	var (
-		frames   uint64       // frames published in the current reporting window
-		window   = time.Now() // start of the current reporting window
-		errDelay = 200 * time.Millisecond
+		frames        uint64       // frames published in the current reporting window
+		skipped       uint64       // unchanged captures skipped so far
+		window        = time.Now() // start of the current reporting window
+		bytesWin      int
+		lastAdapt     = time.Now()
+		lastW, lastH  int
+		lastHeartbeat time.Time
+		localDirty    bool
+		seq           uint64
+		errDelay      = 200 * time.Millisecond
 	)
 
 	// fail records the error and backs off; it reports whether the loop should
@@ -1059,47 +1233,183 @@ func (s *Service) previewLoop(ctx context.Context, done chan struct{}, c capture
 			}
 			continue
 		}
-		res, err := enc.Encode(frame.Image)
+
+		forceFull := s.forceFull.Swap(false)
+		encStart := time.Now()
+		res, changed, err := enc.Encode(frame.Image, forceFull)
+		encodeDur := time.Since(encStart)
 		if err != nil {
 			if !fail(err) {
 				break
 			}
 			continue
 		}
-		encodeDur := time.Since(frameStart) - captureDur
 
-		s.hub.Publish(preview.Frame{
-			JPEG:        res.Data,
-			Width:       res.Width,
-			Height:      res.Height,
-			TimestampNS: frame.TimestampNS,
-		})
-		s.broadcastVideo(protocol.VideoFrameHeader{
-			MonitorID:   frame.MonitorID,
-			Codec:       "jpeg",
-			Width:       res.Width,
-			Height:      res.Height,
-			TimestampNS: frame.TimestampNS,
-			KeyFrame:    true, // every JPEG is independently decodable
-		}, res.Data)
-		frames++
+		var publishErr error
+		if !changed {
+			skipped++
+			// Let the viewer know the stream is alive without sending pixels.
+			if lastW > 0 && (lastHeartbeat.IsZero() || time.Since(lastHeartbeat) >= idleInterval) {
+				s.broadcastVideo(protocol.VideoFrameHeader{
+					MonitorID:   frame.MonitorID,
+					Codec:       protocol.CodecIdle,
+					Width:       lastW,
+					Height:      lastH,
+					TimestampNS: frame.TimestampNS,
+				}, nil)
+				lastHeartbeat = frameStart
+			}
+			// If the local preview was hidden while tile updates were sent, build
+			// one full frame as soon as someone starts watching again.
+			if localDirty && lastW > 0 && s.hub != nil && s.hub.SubscriberCount() > 0 {
+				if full, ferr := enc.EncodeCurrentFull(); ferr != nil {
+					publishErr = ferr
+				} else {
+					s.hub.Publish(preview.Frame{
+						JPEG:        full.Data,
+						Width:       lastW,
+						Height:      lastH,
+						TimestampNS: frame.TimestampNS,
+					})
+					localDirty = false
+				}
+			}
+			s.updateStats(func(st *PreviewStats) {
+				st.Running = true
+				st.MonitorID = frame.MonitorID
+				st.CaptureMS = float64(captureDur.Microseconds()) / 1000
+				st.EncodeMS = float64(encodeDur.Microseconds()) / 1000
+				st.Skipped = skipped
+				if publishErr != nil {
+					st.LastError = publishErr.Error()
+				} else {
+					st.LastError = ""
+				}
+			})
+		} else {
+			var wireBytes int
+			hdr := protocol.VideoFrameHeader{
+				MonitorID:   frame.MonitorID,
+				Width:       res.Width,
+				Height:      res.Height,
+				TimestampNS: frame.TimestampNS,
+				Seq:         seq,
+			}
+			var payload []byte
+			var packErr error
+			if res.Full {
+				hdr.Codec = protocol.CodecJPEG
+				hdr.KeyFrame = true // every full JPEG is independently decodable
+				payload = res.Data
+			} else {
+				hdr.Codec = protocol.CodecJPEGTiles
+				tiles := make([]protocol.Tile, len(res.Tiles))
+				parts := make([][]byte, len(res.Tiles))
+				for i, sp := range res.Tiles {
+					tiles[i] = protocol.Tile{
+						X:      sp.Rect.X,
+						Y:      sp.Rect.Y,
+						Width:  sp.Rect.Width,
+						Height: sp.Rect.Height,
+					}
+					parts[i] = res.Data[sp.Offset : sp.Offset+sp.Length]
+				}
+				payload, packErr = protocol.PackTiles(tiles, parts)
+			}
+			if packErr != nil {
+				// Force a full frame next iteration: the reference advanced but
+				// the viewer never saw it.
+				enc.Reset()
+				s.updateStats(func(st *PreviewStats) { st.LastError = packErr.Error() })
+			} else {
+				wireBytes = len(payload)
+				seq++
+				s.broadcastVideo(hdr, payload)
 
-		s.updateStats(func(st *PreviewStats) {
-			st.Running = true
-			st.MonitorID = frame.MonitorID
-			st.Width = res.Width
-			st.Height = res.Height
-			st.CaptureMS = float64(captureDur.Microseconds()) / 1000
-			st.EncodeMS = float64(encodeDur.Microseconds()) / 1000
-			st.Frames++
-			st.LastBytes = len(res.Data)
-			st.LastError = ""
-		})
+				// The local preview and the viewer's loopback MJPEG server need a
+				// complete JPEG. Full frames already are one; tile frames are
+				// composited only when somebody is watching the local preview, so
+				// an unattended host does not pay for a second full JPEG encode.
+				if res.Full {
+					if s.hub != nil {
+						s.hub.Publish(preview.Frame{
+							JPEG:        res.Data,
+							Width:       res.Width,
+							Height:      res.Height,
+							TimestampNS: frame.TimestampNS,
+						})
+					}
+					localDirty = false
+				} else if s.hub != nil && s.hub.SubscriberCount() > 0 {
+					if full, ferr := enc.EncodeCurrentFull(); ferr != nil {
+						publishErr = ferr
+					} else {
+						s.hub.Publish(preview.Frame{
+							JPEG:        full.Data,
+							Width:       res.Width,
+							Height:      res.Height,
+							TimestampNS: frame.TimestampNS,
+						})
+						localDirty = false
+					}
+				} else {
+					localDirty = true
+				}
+
+				frames++
+				bytesWin += wireBytes
+				lastW, lastH = res.Width, res.Height
+				lastHeartbeat = frameStart
+				s.updateStats(func(st *PreviewStats) {
+					st.Running = true
+					st.MonitorID = frame.MonitorID
+					st.Width = res.Width
+					st.Height = res.Height
+					st.CaptureMS = float64(captureDur.Microseconds()) / 1000
+					st.EncodeMS = float64(encodeDur.Microseconds()) / 1000
+					st.Frames++
+					st.Skipped = skipped
+					st.Quality = enc.Quality()
+					st.LastBytes = wireBytes
+					if publishErr != nil {
+						st.LastError = publishErr.Error()
+					} else {
+						st.LastError = ""
+					}
+				})
+			}
+		}
 
 		if elapsed := time.Since(window); elapsed >= time.Second {
 			fps := float64(frames) / elapsed.Seconds()
-			s.updateStats(func(st *PreviewStats) { st.FPS = fps })
+			bytesPerSec := float64(bytesWin) / elapsed.Seconds()
+			if s.hasRemoteViewers() {
+				if bytesPerSec > targetBps*1.1 && curQuality > minQuality {
+					curQuality -= 5
+					if curQuality < minQuality {
+						curQuality = minQuality
+					}
+					enc.SetQuality(curQuality)
+					lastAdapt = time.Now()
+				} else if bytesPerSec < targetBps*0.7 && curQuality < baseQuality && time.Since(lastAdapt) >= adaptCooldown {
+					curQuality += 2
+					if curQuality > baseQuality {
+						curQuality = baseQuality
+					}
+					enc.SetQuality(curQuality)
+					lastAdapt = time.Now()
+				}
+			} else if curQuality != baseQuality {
+				// No viewer is consuming the stream: restore the requested quality.
+				curQuality = baseQuality
+				enc.SetQuality(curQuality)
+			}
+			s.updateStats(func(st *PreviewStats) {
+				st.FPS = fps
+				st.Quality = enc.Quality()
+			})
 			frames = 0
+			bytesWin = 0
 			window = time.Now()
 		}
 
@@ -1112,6 +1422,15 @@ func (s *Service) previewLoop(ctx context.Context, done chan struct{}, c capture
 	}
 
 	s.updateStats(func(st *PreviewStats) { st.Running = false })
+}
+
+// hasRemoteViewers reports whether anyone is consuming the host stream. The
+// adaptive quality control only runs while a viewer is attached.
+func (s *Service) hasRemoteViewers() bool {
+	s.hostMu.Lock()
+	h := s.host
+	s.hostMu.Unlock()
+	return h != nil && h.ActiveSessions() > 0
 }
 
 func (s *Service) updateStats(fn func(*PreviewStats)) {

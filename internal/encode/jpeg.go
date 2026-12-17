@@ -93,7 +93,6 @@ func (e *JPEG) downscale(src *image.RGBA) *image.RGBA {
 	}
 
 	dst := e.dst
-	srcOffY := sb.Min.Y * src.Stride
 	for dy := 0; dy < dh; dy++ {
 		y0, y1 := e.ys[dy], e.ys[dy+1]
 		if y1 <= y0 {
@@ -107,7 +106,7 @@ func (e *JPEG) downscale(src *image.RGBA) *image.RGBA {
 			}
 			var r, g, b, n uint32
 			for y := y0; y < y1; y++ {
-				off := srcOffY + y*src.Stride + (sb.Min.X+x0)*4
+				off := y*src.Stride + x0*4
 				for x := x0; x < x1; x++ {
 					r += uint32(src.Pix[off])
 					g += uint32(src.Pix[off+1])

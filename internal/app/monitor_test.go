@@ -90,8 +90,8 @@ func TestViewerSwitchesHostMonitor(t *testing.T) {
 	hostSvc.pvMu.Lock()
 	fps := hostSvc.lastPreview.TargetFPS
 	hostSvc.pvMu.Unlock()
-	if fps != 15 {
-		t.Fatalf("target fps = %d after switching, want the default 15 preserved", fps)
+	if fps != 30 {
+		t.Fatalf("target fps = %d after switching, want the default 30 preserved", fps)
 	}
 }
 

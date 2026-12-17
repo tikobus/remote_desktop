@@ -44,6 +44,18 @@ export interface PreviewStats {
     "captureMs": number;
     "encodeMs": number;
     "frames": number;
+
+    /**
+     * Skipped counts captures whose pixels were identical to the previous
+     * frame, so only a tiny diff ran and no JPEG was produced.
+     */
+    "skipped": number;
+
+    /**
+     * Quality is the JPEG quality currently used; adaptive throttling may lower
+     * it below the requested value while a viewer is bandwidth constrained.
+     */
+    "quality": number;
     "lastBytes": number;
     "lastError": string;
 }
